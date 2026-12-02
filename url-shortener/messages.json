@@ -1,0 +1,34 @@
+[
+  {
+    "id": "4e5ae9be",
+    "name": "Sarah Connor",
+    "email": "sarah@example.com",
+    "subject": "Project Question",
+    "message": "Can I use this for my final college presentation?",
+    "createdAt": "2026-10-26T12:33:26.142Z"
+  },
+  {
+    "id": "1d091a85",
+    "name": "John Doe",
+    "email": "john@example.com",
+    "subject": "Testing contact form",
+    "message": "This is a test message from LinkLite frontend.",
+    "createdAt": "2026-10-26T12:36:30.301Z"
+  },
+  {
+    "id": "d25475b6",
+    "name": "tamanna",
+    "email": "tamanna@gmail.com",
+    "subject": "site",
+    "message": "it is a goood site",
+    "createdAt": "2026-10-27T06:33:54.569Z"
+  },
+  {
+    "id": "53820350",
+    "name": "prisha",
+    "email": "prisha230906@gmail.com",
+    "subject": "site",
+    "message": "site is good",
+    "createdAt": "2026-10-27T06:34:41.087Z"
+  }
+]

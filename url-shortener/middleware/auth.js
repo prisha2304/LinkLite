@@ -1,0 +1,102 @@
+const jwt = require('jsonwebtoken');
+const User = require('../models/User');
+
+const JWT_SECRET = process.env.JWT_SECRET || 'linklite-super-secret-jwt-key-2026';
+const JWT_EXPIRES_IN = '7d';
+
+/**
+ * Sign a JWT token for a user
+ */
+function signToken(user) {
+  const payload = {
+    id: user._id ? user._id.toString() : user.id,
+    username: user.username,
+    email: user.email
+  };
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+}
+
+/**
+ * Helper to set standard HttpOnly JWT cookie
+ */
+function setAuthCookie(res, token) {
+  res.setHeader(
+    'Set-Cookie',
+    `jwt_token=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${7 * 24 * 60 * 60}`
+  );
+}
+
+/**
+ * Helper to clear JWT cookie on signout
+ */
+function clearAuthCookie(res) {
+  res.setHeader('Set-Cookie', 'jwt_token=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
+}
+
+/**
+ * Optional authentication middleware:
+ * Attaches user to req.user if a valid JWT or cookie is provided,
+ * while allowing anonymous requests to proceed with req.user = null.
+ */
+async function authenticateUser(req, res, next) {
+  try {
+    let token = null;
+
+    // 1. Authorization: Bearer <token>
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      token = authHeader.split(' ')[1].trim();
+    }
+
+    // 2. HttpOnly Cookie fallback
+    if (!token && req.cookies) {
+      token = req.cookies.jwt_token || req.cookies.token;
+    }
+
+    if (!token) {
+      req.user = null;
+      return next();
+    }
+
+    // Verify JWT
+    const decoded = jwt.verify(token, JWT_SECRET);
+    if (!decoded || !decoded.id) {
+      req.user = null;
+      return next();
+    }
+
+    // Fetch user from MongoDB
+    const user = await User.findById(decoded.id);
+    if (!user) {
+      req.user = null;
+      return next();
+    }
+
+    req.user = user.toSafeObject();
+    req.token = token;
+    next();
+  } catch (err) {
+    // If token is invalid or expired, continue as unauthenticated
+    req.user = null;
+    next();
+  }
+}
+
+/**
+ * Strict authentication guard middleware:
+ * Rejects unauthenticated requests with 401.
+ */
+function requireAuth(req, res, next) {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+  }
+  next();
+}
+
+module.exports = {
+  signToken,
+  setAuthCookie,
+  clearAuthCookie,
+  authenticateUser,
+  requireAuth
+};

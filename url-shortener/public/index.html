@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="LinkLite - Modern URL Shortener with Click Analytics, QR Codes, Password Protection & Access Controls.">
+  <title>LinkLite - URL Shortener with Click Analytics</title>
+  <link rel="stylesheet" href="style.css">
+  <!-- Lightweight Chart.js for Click Analytics Visualizations -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+
+  <!-- Navigation Bar -->
+  <nav class="navbar">
+    <div class="nav-container">
+      <div class="brand">
+        <a href="index.html" class="brand-link">
+          <span class="brand-icon">🔗</span>
+          <span class="brand-name">LinkLite</span>
+        </a>
+      </div>
+
+      <ul class="nav-links">
+        <li><a href="index.html" class="nav-link active">Home</a></li>
+        <li><a href="about.html" class="nav-link">About Us</a></li>
+        <li><a href="contact.html" class="nav-link">Contact Us</a></li>
+      </ul>
+
+      <!-- User Authentication Controls -->
+      <div class="nav-auth">
+        <!-- Logged Out View -->
+        <div id="auth-logged-out" class="auth-buttons">
+          <button type="button" id="open-signin-btn" class="btn btn-sm btn-secondary">Sign In</button>
+          <button type="button" id="open-signup-btn" class="btn btn-sm btn-primary">Sign Up</button>
+        </div>
+
+        <!-- Logged In View -->
+        <div id="auth-logged-in" class="auth-user" style="display: none;">
+          <span class="user-greeting">👤 <strong id="username-display">User</strong></span>
+          <button type="button" id="signout-btn" class="btn btn-sm btn-outline">Sign Out</button>
+        </div>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Main Container -->
+  <main class="main-container">
+
+    <!-- Header Section -->
+    <header class="hero-section">
+      <h1 class="main-heading">Shorten your links, track your clicks.</h1>
+      <p class="sub-heading">Clean, secure, and customizable short links with real-time analytics, QR codes, and password protection.</p>
+    </header>
+
+    <!-- URL Shortener Form Card -->
+    <section class="card shortener-card">
+      <form id="shorten-form" class="shorten-form">
+        <div class="input-group">
+          <input 
+            type="url" 
+            id="url-input" 
+            placeholder="Paste your long URL here (e.g., https://example.com/very-long-url)" 
+            required 
+            autocomplete="off"
+          >
+          <button type="submit" id="shorten-btn" class="btn btn-primary">
+            Shorten URL
+          </button>
+        </div>
+
+        <!-- Advanced Options Toggle -->
+        <div class="advanced-toggle-wrapper">
+          <button type="button" id="toggle-advanced-btn" class="btn-text-link">
+            ⚙️ Advanced Options (Custom Alias, Expiry, Limits &amp; Password) <span id="toggle-arrow">▼</span>
+          </button>
+        </div>
+
+        <!-- Collapsible Advanced Options Panel -->
+        <div id="advanced-options-panel" class="advanced-panel" style="display: none;">
+          <div class="options-grid">
+            
+            <div class="form-group">
+              <label for="custom-alias-input">Custom Alias (Optional):</label>
+              <div class="prefix-input-wrap">
+                <span class="prefix-label">/</span>
+                <input 
+                  type="text" 
+                  id="custom-alias-input" 
+                  placeholder="e.g. final-project" 
+                  maxlength="30"
+                  autocomplete="off"
+                >
+              </div>
+              <small class="field-help">Letters, numbers, hyphens &amp; underscores (3-30 chars).</small>
+            </div>
+
+            <div class="form-group">
+              <label for="expiry-date-input">Expiry Date (Optional):</label>
+              <input type="datetime-local" id="expiry-date-input">
+              <small class="field-help">Link will automatically expire after this date.</small>
+            </div>
+
+            <div class="form-group">
+              <label for="max-clicks-input">Max Click Limit (Optional):</label>
+              <input type="number" id="max-clicks-input" min="1" placeholder="e.g. 10">
+              <small class="field-help">Link becomes inaccessible after reaching this click limit.</small>
+            </div>
+
+            <div class="form-group">
+              <label for="link-password-input">Password Protection (Optional):</label>
+              <input type="password" id="link-password-input" placeholder="Set a password for access">
+              <small class="field-help">Visitors must enter this password to be redirected.</small>
+            </div>
+
+          </div>
+
+          <div class="checkbox-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="one-time-checkbox">
+              <span><strong>One-Time Link:</strong> Expire immediately after the first successful redirect visit.</span>
+            </label>
+          </div>
+        </div>
+      </form>
+
+      <!-- Alert Messages -->
+      <div id="error-message" class="alert-box alert-error" style="display: none;"></div>
+      <div id="success-message" class="alert-box alert-success" style="display: none;"></div>
+
+      <!-- Generated Short Link Result Box -->
+      <div id="result-box" class="result-box" style="display: none;">
+        <span class="result-label">🎉 Your Shortened Link is Ready:</span>
+        <div class="result-content">
+          <a id="short-link-anchor" href="#" target="_blank" rel="noopener noreferrer" class="short-link-text"></a>
+          <div class="result-actions">
+            <button type="button" id="copy-btn" class="btn btn-secondary">Copy</button>
+            <button type="button" id="view-qr-btn" class="btn btn-secondary">Get QR Code</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Analytics Dashboard Section -->
+    <section class="card analytics-dashboard">
+      <div class="card-header">
+        <h2 class="section-title">📊 Click Analytics Dashboard</h2>
+        <span class="analytics-badge" id="analytics-scope-label">Overview</span>
+      </div>
+
+      <!-- Stat Counters Grid -->
+      <div class="analytics-stats-grid">
+        <div class="stat-card">
+          <span class="stat-icon">🔗</span>
+          <div class="stat-details">
+            <h3 class="stat-value" id="total-links-count">0</h3>
+            <p class="stat-label">Total Short Links</p>
+          </div>
+        </div>
+
+        <div class="stat-card">
+          <span class="stat-icon">🖱️</span>
+          <div class="stat-details">
+            <h3 class="stat-value" id="total-clicks-count">0</h3>
+            <p class="stat-label">Total Clicks Tracked</p>
+          </div>
+        </div>
+
+        <div class="stat-card">
+          <span class="stat-icon">✅</span>
+          <div class="stat-details">
+            <h3 class="stat-value" id="active-links-count">0</h3>
+            <p class="stat-label">Active Links</p>
+          </div>
+        </div>
+
+        <div class="stat-card">
+          <span class="stat-icon">⏳</span>
+          <div class="stat-details">
+            <h3 class="stat-value" id="inactive-links-count">0</h3>
+            <p class="stat-label">Expired / Disabled</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Analytics Breakdown Cards (Chart + Insights) -->
+      <div class="analytics-details-grid">
+        
+        <!-- Clicks Over Time Chart -->
+        <div class="chart-container-box">
+          <h4 class="sub-section-title">Clicks Over Time (Last 7 Days)</h4>
+          <div class="chart-wrapper">
+            <canvas id="clicks-chart"></canvas>
+          </div>
+        </div>
+
+        <!-- Top Referrers & Breakdown -->
+        <div class="insights-container-box">
+          <h4 class="sub-section-title">Traffic Breakdown</h4>
+          
+          <div class="breakdown-group">
+            <strong>Top Referrers:</strong>
+            <ul id="referrers-list" class="insights-list">
+              <li><span class="text-muted">No click data yet</span></li>
+            </ul>
+          </div>
+
+          <div class="breakdown-group">
+            <strong>Devices:</strong>
+            <div id="devices-breakdown" class="tags-container">
+              <span class="tag">Desktop: 0</span>
+              <span class="tag">Mobile: 0</span>
+              <span class="tag">Tablet: 0</span>
+            </div>
+          </div>
+
+          <div class="breakdown-group">
+            <strong>Browsers:</strong>
+            <div id="browsers-breakdown" class="tags-container">
+              <span class="tag">Chrome: 0</span>
+            </div>
+          </div>
+
+          <div class="location-notice">
+            <small>📍 <em>Location: Approximate country tracking requires public ISP routing. Local network requests show as "Local / Unknown".</em></small>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- Links Table Section with Search & Bulk Actions -->
+    <section class="card table-card">
+      <div class="card-header table-header-flex">
+        <div>
+          <h2 class="section-title">Link Management</h2>
+          <p class="table-subtitle">Search, edit, toggle status, and inspect your links.</p>
+        </div>
+
+        <div class="table-toolbar">
+          <div class="search-box">
+            <input 
+              type="text" 
+              id="search-input" 
+              placeholder="Search by URL or alias..." 
+              autocomplete="off"
+            >
+            <button type="button" id="clear-search-btn" class="btn btn-outline" style="display: none;">Clear</button>
+          </div>
+
+          <button type="button" id="bulk-delete-btn" class="btn btn-delete" style="display: none;">
+            🗑️ Delete Selected (<span id="selected-count">0</span>)
+          </button>
+        </div>
+      </div>
+
+      <div class="table-responsive">
+        <table class="links-table" id="links-table">
+          <thead>
+            <tr>
+              <th class="text-center" style="width: 40px;">
+                <input type="checkbox" id="select-all-checkbox" title="Select all links">
+              </th>
+              <th>Original Destination URL</th>
+              <th>Short Link</th>
+              <th>Created &amp; Expiry</th>
+              <th class="text-center">Clicks</th>
+              <th class="text-center">Status</th>
+              <th class="text-center">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="links-table-body">
+            <!-- Dynamically populated via script.js -->
+          </tbody>
+        </table>
+
+        <!-- Empty state message -->
+        <div id="empty-state" class="empty-state" style="display: none;">
+          <p id="empty-state-text">No shortened links found. Create your first link above!</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Edit Destination URL Modal -->
+    <div id="edit-modal" class="modal-backdrop" style="display: none;">
+      <div class="modal-box">
+        <h3 class="modal-title">Edit Destination URL</h3>
+        <p class="modal-subtitle">Update where this short link redirects to:</p>
+        <form id="edit-form">
+          <input type="hidden" id="edit-code">
+          <div class="form-group">
+            <label for="edit-url-input">New Destination URL:</label>
+            <input type="url" id="edit-url-input" required placeholder="https://example.com/updated-link">
+          </div>
+          <div id="edit-error" class="alert-box alert-error" style="display: none;"></div>
+          <div class="modal-actions">
+            <button type="button" id="cancel-edit-btn" class="btn btn-secondary">Cancel</button>
+            <button type="submit" id="save-edit-btn" class="btn btn-primary">Save Changes</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- QR Code Modal -->
+    <div id="qr-modal" class="modal-backdrop" style="display: none;">
+      <div class="modal-box text-center">
+        <h3 class="modal-title">Link QR Code</h3>
+        <p id="qr-modal-shorturl" class="modal-subtitle">Scan to open link</p>
+        <div class="qr-preview-wrapper">
+          <img id="qr-code-img" src="" alt="QR Code Preview" class="qr-img">
+        </div>
+        <p class="field-help" style="margin-top: 0.5rem; color: #64748b; font-size: 0.82rem;">
+          📱 <em>Ensure your mobile phone is connected to the same Wi-Fi network as this laptop.</em>
+        </p>
+        <div class="modal-actions justify-center">
+          <button type="button" id="close-qr-btn" class="btn btn-secondary">Close</button>
+          <a id="download-qr-btn" href="#" download="linklite-qrcode.png" class="btn btn-primary">Download QR Code</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- User Sign In / Sign Up Modal -->
+    <div id="auth-modal" class="modal-backdrop" style="display: none;">
+      <div class="modal-box">
+        <div class="auth-tabs">
+          <button type="button" id="tab-signin" class="auth-tab active">Sign In</button>
+          <button type="button" id="tab-signup" class="auth-tab">Sign Up</button>
+        </div>
+
+        <!-- Sign In Form -->
+        <form id="signin-form" class="auth-form">
+          <div class="form-group">
+            <label for="signin-identifier">Username or Email:</label>
+            <input type="text" id="signin-identifier" required placeholder="e.g. alex or alex@example.com">
+          </div>
+          <div class="form-group">
+            <label for="signin-password">Password:</label>
+            <input type="password" id="signin-password" required placeholder="Enter your password">
+          </div>
+          <div id="signin-error" class="alert-box alert-error" style="display: none;"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary close-auth-modal">Cancel</button>
+            <button type="submit" id="signin-submit-btn" class="btn btn-primary">Sign In</button>
+          </div>
+        </form>
+
+        <!-- Sign Up Form -->
+        <form id="signup-form" class="auth-form" style="display: none;">
+          <div class="form-group">
+            <label for="signup-username">Username:</label>
+            <input type="text" id="signup-username" required placeholder="Choose a username (3-30 chars)">
+          </div>
+          <div class="form-group">
+            <label for="signup-email">Email Address:</label>
+            <input type="email" id="signup-email" required placeholder="alex@example.com">
+          </div>
+          <div class="form-group">
+            <label for="signup-password">Password:</label>
+            <input type="password" id="signup-password" required minlength="6" placeholder="At least 6 characters">
+          </div>
+          <div id="signup-error" class="alert-box alert-error" style="display: none;"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary close-auth-modal">Cancel</button>
+            <button type="submit" id="signup-submit-btn" class="btn btn-primary">Create Account</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <p>LinkLite &bull; URL Shortener with Click Analytics, QR Codes &amp; Access Controls</p>
+  </footer>
+
+  <script src="script.js"></script>
+</body>
+</html>

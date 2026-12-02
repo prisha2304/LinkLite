@@ -1,0 +1,26 @@
+[
+  {
+    "id": "7514a4cda37847f6",
+    "username": "collegestudent",
+    "email": "student@example.edu",
+    "passwordHash": "5c6a9eea211766f50ffbc7b6d62c8924ae2d93c690eb8de3bab2fdaafdcb296a3a36f0d7bc1d999ce7b11ca16417e0eccd57edec1216bbb2d662d6c99e7f41c5",
+    "passwordSalt": "fc0c11165558f078dde50cfbb12db3fb",
+    "createdAt": "2026-10-26T12:59:07.668Z"
+  },
+  {
+    "id": "f90ab09215f66ee6",
+    "username": "prisha_23",
+    "email": "prisha230906@gmail.com",
+    "passwordHash": "e98b6a17b87d9bb16716c72ad5f89269de9ffe6c212a7d223400fd11ef858b829536bbb16aa8e57abb99f9d084d91878ad9ca2e5773aae8823b7f9dd8cbea22c",
+    "passwordSalt": "f962f525e33b27cf0aa26d3b6643692e",
+    "createdAt": "2026-10-26T13:06:50.269Z"
+  },
+  {
+    "id": "1fce96cca755bd05",
+    "username": "prisha04",
+    "email": "prisha23@gmail.com",
+    "passwordHash": "b0876139933b3a9f12f86f68d835e6e9e1af5d7775dda08b410373c071ae24f48f06799ff6a05c790b673968830d8ce757a7593f56a3ffe1673cf33ea4bd7218",
+    "passwordSalt": "a8808b70ba6db2a1fc8279cc8cd9f185",
+    "createdAt": "2026-10-27T06:26:37.168Z"
+  }
+]

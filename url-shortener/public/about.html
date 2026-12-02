@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="About LinkLite - Learn more about our lightweight URL Shortener and REST API project.">
+  <title>About Us - LinkLite</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Navigation Bar -->
+  <nav class="navbar">
+    <div class="nav-container">
+      <div class="brand">
+        <a href="index.html" class="brand-link">
+          <span class="brand-icon">🔗</span>
+          <span class="brand-name">LinkLite</span>
+        </a>
+      </div>
+      <ul class="nav-links">
+        <li><a href="index.html" class="nav-link">Home</a></li>
+        <li><a href="about.html" class="nav-link active">About Us</a></li>
+        <li><a href="contact.html" class="nav-link">Contact Us</a></li>
+      </ul>
+    </div>
+  </nav>
+
+  <!-- Main Container -->
+  <main class="main-container">
+
+    <header class="hero-section">
+      <h1 class="main-heading">About LinkLite</h1>
+      <p class="sub-heading">A lightweight, beginner-friendly URL shortener built to demonstrate modern web and REST API fundamentals.</p>
+    </header>
+
+    <!-- Project Overview Card -->
+    <section class="card">
+      <h2 class="section-title">Project Overview</h2>
+      <p class="content-paragraph">
+        <strong>LinkLite</strong> was created as a college presentation project to demonstrate how web applications handle HTTP requests, routing, redirection, persistent JSON file storage, and RESTful APIs using <strong>Node.js</strong> and <strong>Express.js</strong> without depending on heavy database setups or bloated third-party libraries.
+      </p>
+      <p class="content-paragraph">
+        Whenever a user submits a long link, LinkLite generates a unique 6-character short code, stores it in a local JSON database, and provides an instant redirection mechanism using standard HTTP 302 responses while tracking each click in real time.
+      </p>
+    </section>
+
+    <!-- Key Features Card -->
+    <section class="card">
+      <h2 class="section-title">Key Features</h2>
+      <div class="feature-grid">
+        <div class="feature-item">
+          <div class="feature-icon">⚡</div>
+          <h3>Fast URL Shortening</h3>
+          <p>Instantly transforms long and cluttered URLs into clean, easy-to-share links with collision checks.</p>
+        </div>
+        <div class="feature-item">
+          <div class="feature-icon">📈</div>
+          <h3>Click Analytics</h3>
+          <p>Automatically records visits whenever someone navigates through the shortened link.</p>
+        </div>
+        <div class="feature-item">
+          <div class="feature-icon">🔍</div>
+          <h3>Live Search &amp; Filter</h3>
+          <p>Quickly search through stored URLs using query parameters (<code>GET /api/urls?search=...</code>).</p>
+        </div>
+        <div class="feature-item">
+          <div class="feature-icon">✏️</div>
+          <h3>Edit &amp; Delete (CRUD)</h3>
+          <p>Full REST API support: update destination URLs via <code>PATCH</code> and remove obsolete links via <code>DELETE</code>.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Technology Stack Card -->
+    <section class="card">
+      <h2 class="section-title">Technology Stack</h2>
+      <ul class="tech-list">
+        <li><strong>Frontend:</strong> Semantic HTML5, Vanilla CSS3 (custom responsive styling), and Vanilla JavaScript (Fetch API &amp; DOM manipulation).</li>
+        <li><strong>Backend:</strong> Node.js with Express.js framework for routing and middleware.</li>
+        <li><strong>Data Storage:</strong> Lightweight JSON files (<code>urls.json</code> and <code>messages.json</code>) using Node's built-in <code>fs</code> module.</li>
+        <li><strong>API Testing:</strong> Validated and tested with Postman.</li>
+      </ul>
+    </section>
+
+  </main>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <p>LinkLite &bull; URL Shortener with Click Analytics &bull; Express.js &amp; REST APIs</p>
+  </footer>
+
+  <script src="script.js"></script>
+</body>
+</html>
