@@ -1,3 +1,4 @@
+
 const { assertSafePublicUrl } = require('./ssrfGuard');
 
 const MAX_REDIRECTS = 5;
@@ -42,12 +43,14 @@ function extractUpstreamCookies(reqCookies, code) {
   if (!reqCookies) return '';
   const prefix = `ll_px_${encodeURIComponent(code)}_`;
   const pairs = [];
+
   for (const [k, v] of Object.entries(reqCookies)) {
     if (k.startsWith(prefix)) {
       const origName = decodeURIComponent(k.slice(prefix.length));
       pairs.push(`${origName}=${v}`);
     }
   }
+
   return pairs.join('; ');
 }
 
@@ -55,21 +58,26 @@ function forwardScopedCookies(res, upstreamHeaders, code) {
   const getSetCookie = typeof upstreamHeaders.getSetCookie === 'function'
     ? upstreamHeaders.getSetCookie.bind(upstreamHeaders)
     : null;
+
   const rawCookies = getSetCookie ? getSetCookie() : [];
   if (!rawCookies || rawCookies.length === 0) return;
 
   const prefix = `ll_px_${encodeURIComponent(code)}_`;
+
   const rewritten = rawCookies
     .map((cookieStr) => {
       const parts = cookieStr.split(';').map((p) => p.trim());
       const [nameVal, ...attrs] = parts;
       const eqIdx = nameVal.indexOf('=');
+
       if (eqIdx <= 0) return null;
+
       const name = nameVal.slice(0, eqIdx).trim();
       const val = nameVal.slice(eqIdx + 1);
 
       const keptAttrs = attrs.filter((a) => {
         const lower = a.toLowerCase();
+
         return (
           !lower.startsWith('domain=') &&
           !lower.startsWith('path=') &&
@@ -77,7 +85,9 @@ function forwardScopedCookies(res, upstreamHeaders, code) {
           !lower.startsWith('samesite=')
         );
       });
+
       keptAttrs.push('Path=/', 'SameSite=Lax');
+
       return `${prefix}${encodeURIComponent(name)}=${val}; ${keptAttrs.join('; ')}`;
     })
     .filter(Boolean);
@@ -99,8 +109,10 @@ async function fetchWithSsrfGuard(initialUrl, reqHeaders = {}, options = {}) {
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
     let upstreamRes;
+
     try {
       const parsedCurrent = new URL(currentUrl);
+
       const forwardHeaders = {
         'User-Agent':
           reqHeaders['user-agent'] ||
@@ -115,6 +127,7 @@ async function fetchWithSsrfGuard(initialUrl, reqHeaders = {}, options = {}) {
       if (options.upstreamCookie) {
         forwardHeaders.Cookie = options.upstreamCookie;
       }
+
       if (reqHeaders['content-type'] && method !== 'GET' && method !== 'HEAD') {
         forwardHeaders['Content-Type'] = reqHeaders['content-type'];
       }
@@ -128,11 +141,16 @@ async function fetchWithSsrfGuard(initialUrl, reqHeaders = {}, options = {}) {
       });
     } catch (err) {
       if (err.name === 'AbortError') {
-        const timeoutErr = new Error('The destination server timed out before responding.');
+        const timeoutErr = new Error(
+          'The destination server timed out before responding.'
+        );
         timeoutErr.compatStatus = 'UNAVAILABLE';
         throw timeoutErr;
       }
-      const netErr = new Error(`Unable to reach destination server: ${err.message}`);
+
+      const netErr = new Error(
+        `Unable to reach destination server: ${err.message}`
+      );
       netErr.compatStatus = 'UNAVAILABLE';
       throw netErr;
     } finally {
@@ -141,9 +159,11 @@ async function fetchWithSsrfGuard(initialUrl, reqHeaders = {}, options = {}) {
 
     if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
       const location = upstreamRes.headers.get('location');
+
       if (!location) {
         return { response: upstreamRes, finalUrl: currentUrl };
       }
+
       currentUrl = new URL(location, currentUrl).href;
       continue;
     }
@@ -201,7 +221,6 @@ function analyzeUpstreamCompatibility(status, finalUrl, contentType, bodyText = 
   }
 
   if (contentType.includes('text/html') && bodyText) {
-    // Detect Cloudflare / WAF JS challenge pages returning 200 or 403
     if (
       /<title>\s*(Just a moment\.\.\.|Attention Required!\s*\|\s*Cloudflare|Access Denied)\s*<\/title>/i.test(bodyText) ||
       /id=["']cf-challenge-running["']|cf-browser-verification/i.test(bodyText)
@@ -215,10 +234,10 @@ function analyzeUpstreamCompatibility(status, finalUrl, contentType, bodyText = 
       };
     }
 
-    // Detect session-recovery / auth-gate pages that render blank without an existing session
     const lowerUrl = String(finalUrl || '').toLowerCase();
     const isSessionPath = /\/session-recovery\b|\/auth\/login\b|\/sso\//i.test(lowerUrl);
     const hasSessionTitle = /<title[^>]*>[^<]*(Restore Your Session|Session Expired)[^<]*<\/title>/i.test(bodyText);
+
     if (isSessionPath || hasSessionTitle) {
       return {
         compatible: false,
@@ -251,7 +270,11 @@ function rewriteAssetUrl(rawRef, baseUrl, code, baseDomain) {
   if (
     !trimmed ||
     trimmed.startsWith('#') ||
-    /^(data:|blob:|javascript:|mailto:|tel:)/i.test(trimmed) ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('javascript:') ||
+    trimmed.startsWith('mailto:') ||
+    trimmed.startsWith('tel:') ||
     trimmed.startsWith('/_proxy/')
   ) {
     return rawRef;
@@ -260,17 +283,31 @@ function rewriteAssetUrl(rawRef, baseUrl, code, baseDomain) {
   try {
     const resolved = new URL(trimmed, baseUrl);
 
-    if (
-      !['http:', 'https:'].includes(resolved.protocol) ||
-      resolved.username ||
-      resolved.password ||
-      (resolved.port && !['80', '443'].includes(resolved.port))
-    ) {
-      return rawRef;
-    }
+    const isHttpProtocol =
+      resolved.protocol === 'http:' ||
+      resolved.protocol === 'https:';
 
-    if (isSameSiteDomain(resolved.hostname, baseDomain)) {
-      return `/_proxy/${encodeURIComponent(code)}?url=${encodeURIComponent(resolved.href)}`;
+    const normalizedBaseDomain = String(baseDomain || '')
+      .replace(/^www\./i, '')
+      .toLowerCase();
+
+    const targetHost = resolved.hostname.toLowerCase();
+
+    const isMongoDbCdn =
+      normalizedBaseDomain === 'mongodb.com' &&
+      (
+        targetHost === 'mongodb-cdn.com' ||
+        targetHost.endsWith('.mongodb-cdn.com')
+      );
+
+    const isAllowedDomain =
+      isSameSiteDomain(targetHost, normalizedBaseDomain) ||
+      isMongoDbCdn;
+
+    if (isHttpProtocol && isAllowedDomain) {
+      return `/_proxy/${encodeURIComponent(code)}?url=${encodeURIComponent(
+        resolved.href
+      )}`;
     }
 
     return resolved.href;
@@ -278,30 +315,92 @@ function rewriteAssetUrl(rawRef, baseUrl, code, baseDomain) {
     return rawRef;
   }
 }
-function rewriteSrcset(srcsetVal, baseUrl, code, baseDomain) {
-  return srcsetVal
-    .split(',')
-    .map((entry) => {
-      const parts = entry.trim().split(/\s+/);
-      if (!parts[0]) return entry;
-      parts[0] = rewriteAssetUrl(parts[0], baseUrl, code, baseDomain);
-      return parts.join(' ');
-    })
-    .join(', ');
+
+function rewriteSrcset(srcset, baseUrl, code, baseDomain) {
+  if (!srcset) return srcset;
+
+  const candidates = [];
+  let current = '';
+  let insideDataUrl = false;
+
+  for (let i = 0; i < srcset.length; i++) {
+    const char = srcset[i];
+
+    if (
+      current.trim() === '' &&
+      srcset.slice(i, i + 5).toLowerCase() === 'data:'
+    ) {
+      insideDataUrl = true;
+    }
+
+    if (char === ',' && !insideDataUrl) {
+      candidates.push(current);
+      current = '';
+      continue;
+    }
+
+    current += char;
+
+    if (insideDataUrl && /\s/.test(char)) {
+      insideDataUrl = false;
+    }
+  }
+
+  if (current) candidates.push(current);
+
+  return candidates.map((candidate) => {
+    const trimmed = candidate.trim();
+    if (!trimmed) return candidate;
+
+    const match = trimmed.match(/^(\S+)(\s+.*)?$/);
+    if (!match) return candidate;
+
+    const rewrittenUrl = rewriteAssetUrl(
+      match[1],
+      baseUrl,
+      code,
+      baseDomain
+    );
+
+    return `${rewrittenUrl}${match[2] || ''}`;
+  }).join(', ');
 }
 
 function rewriteCss(cssText, baseUrl, code, baseDomain) {
-  let out = cssText.replace(/url\(\s*(['"]?)([^)'"\s]+)\1\s*\)/gi, (match, quote, ref) => {
-    const rewritten = rewriteAssetUrl(ref, baseUrl, code, baseDomain);
-    return `url(${quote || '"'}${rewritten}${quote || '"'})`;
-  });
+  if (!cssText) return cssText;
 
-  out = out.replace(/@import\s+(['"])([^'"]+)\1/gi, (match, quote, ref) => {
-    const rewritten = rewriteAssetUrl(ref, baseUrl, code, baseDomain);
-    return `@import ${quote}${rewritten}${quote}`;
-  });
+  let output = cssText.replace(
+    /url\(\s*(?:(['"])(.*?)\1|([^)]*?))\s*\)/gi,
+    (match, quote, quotedUrl, unquotedUrl) => {
+      const rawUrl = (quotedUrl || unquotedUrl || '').trim();
+      if (!rawUrl) return match;
 
-  return out;
+      const rewrittenUrl = rewriteAssetUrl(
+        rawUrl,
+        baseUrl,
+        code,
+        baseDomain
+      );
+
+      return `url("${rewrittenUrl}")`;
+    }
+  );
+
+  output = output.replace(
+    /(@import\s+)(["'])([^"']+)\2/gi,
+    (match, prefix, quote, url) => {
+      const rewrittenUrl = rewriteAssetUrl(
+        url,
+        baseUrl,
+        code,
+        baseDomain
+      );
+
+      return `${prefix}${quote}${rewrittenUrl}${quote}`;
+    }
+  );
+
+  return output;
 }
 
 function buildProxyShim(finalUrl, code, baseDomain) {
@@ -328,135 +427,191 @@ function buildProxyShim(finalUrl, code, baseDomain) {
   function toProxyUrl(input) {
     if (!input || typeof input !== 'string') return input;
     var trimmed = input.trim();
-    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('data:') || trimmed.startsWith('blob:') ||
-        trimmed.startsWith('javascript:') || trimmed.startsWith('mailto:') || trimmed.startsWith('tel:') ||
-        trimmed.indexOf('/_proxy/') !== -1) {
+
+    if (
+      !trimmed ||
+      trimmed.startsWith('#') ||
+      trimmed.startsWith('data:') ||
+      trimmed.startsWith('blob:') ||
+      trimmed.startsWith('javascript:') ||
+      trimmed.startsWith('mailto:') ||
+      trimmed.startsWith('tel:') ||
+      trimmed.indexOf('/_proxy/') !== -1
+    ) {
       return input;
     }
+
     try {
       var base = trimmed.startsWith('/') ? UPSTREAM_ORIGIN : FINAL_URL;
       var resolved = new URL(trimmed, base);
-      if ((resolved.protocol === 'http:' || resolved.protocol === 'https:') && isSameSite(resolved.hostname)) {
-        return '/_proxy/' + encodeURIComponent(CODE) + '?url=' + encodeURIComponent(resolved.href);
+
+      if (
+        (resolved.protocol === 'http:' || resolved.protocol === 'https:') &&
+        isSameSite(resolved.hostname)
+      ) {
+        return '/_proxy/' + encodeURIComponent(CODE) +
+          '?url=' + encodeURIComponent(resolved.href);
       }
+
       return resolved.href;
     } catch (e) {
       return input;
     }
   }
 
-  // 1. Intercept fetch()
   if (window.fetch) {
     var origFetch = window.fetch;
+
     window.fetch = function(resource, init) {
       try {
         if (typeof resource === 'string') {
           resource = toProxyUrl(resource);
         } else if (resource && typeof resource.url === 'string') {
           var proxied = toProxyUrl(resource.url);
+
           if (proxied !== resource.url) {
             resource = new Request(proxied, resource);
           }
         }
       } catch (e) {}
+
       return origFetch.call(this, resource, init);
     };
   }
 
-  // 2. Intercept XMLHttpRequest.open()
   if (window.XMLHttpRequest) {
     var origOpen = XMLHttpRequest.prototype.open;
+
     XMLHttpRequest.prototype.open = function(method, url) {
       try {
         if (typeof url === 'string') {
           arguments[1] = toProxyUrl(url);
         }
       } catch (e) {}
+
       return origOpen.apply(this, arguments);
     };
   }
 
-  // 3. Intercept dynamic script/link/img src & href assignments
   function hookProp(Ctor, prop) {
     if (!Ctor || !Ctor.prototype) return;
+
     var desc = Object.getOwnPropertyDescriptor(Ctor.prototype, prop);
     if (!desc || !desc.set || !desc.get) return;
+
     Object.defineProperty(Ctor.prototype, prop, {
       configurable: true,
       enumerable: desc.enumerable,
-      get: function() { return desc.get.call(this); },
-      set: function(val) { return desc.set.call(this, toProxyUrl(val)); }
+      get: function() {
+        return desc.get.call(this);
+      },
+      set: function(val) {
+        return desc.set.call(this, toProxyUrl(val));
+      }
     });
   }
+
   hookProp(window.HTMLScriptElement, 'src');
   hookProp(window.HTMLLinkElement, 'href');
   hookProp(window.HTMLImageElement, 'src');
 
-  // 3b. Intercept setAttribute for src/href/poster/data-src/action
   var origSetAttr = Element.prototype.setAttribute;
+
   Element.prototype.setAttribute = function(name, value) {
     try {
       if (typeof name === 'string' && typeof value === 'string') {
         var lower = name.toLowerCase();
-        if (lower === 'src' || lower === 'href' || lower === 'poster' || lower === 'data-src' || lower === 'action') {
+
+        if (
+          lower === 'src' ||
+          lower === 'href' ||
+          lower === 'poster' ||
+          lower === 'data-src' ||
+          lower === 'action'
+        ) {
           value = toProxyUrl(value);
         }
       }
     } catch (e) {}
+
     return origSetAttr.call(this, name, value);
   };
 
-  // 3c. Intercept FontFace url(...) sources
   if (window.FontFace) {
     var OrigFontFace = window.FontFace;
+
     window.FontFace = function(family, source, descriptors) {
       try {
         if (typeof source === 'string') {
-          source = source.replace(/url\\(\\s*(['"]?)([^)'"\\s]+)\\1\\s*\\)/gi, function(m, q, ref) {
-            return 'url(' + (q || '"') + toProxyUrl(ref) + (q || '"') + ')';
-          });
+          source = source.replace(
+            /url\\(\\s*(['"]?)([^)'"\\s]+)\\1\\s*\\)/gi,
+            function(m, q, ref) {
+              return 'url(' + (q || '"') + toProxyUrl(ref) + (q || '"') + ')';
+            }
+          );
         }
       } catch (e) {}
+
       return new OrigFontFace(family, source, descriptors);
     };
+
     window.FontFace.prototype = OrigFontFace.prototype;
   }
 
-  // 4. Intercept clicks on dynamically generated <a> links so internal navigation stays inside proxy
   document.addEventListener('click', function(e) {
-    var anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    var anchor = e.target && e.target.closest
+      ? e.target.closest('a[href]')
+      : null;
+
     if (!anchor) return;
+
     var rawHref = anchor.getAttribute('href');
-    if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) return;
+
+    if (
+      !rawHref ||
+      rawHref.startsWith('#') ||
+      rawHref.startsWith('javascript:')
+    ) {
+      return;
+    }
+
     var proxied = toProxyUrl(rawHref);
-    if (proxied && proxied.indexOf('/_proxy/') !== -1 && rawHref.indexOf('/_proxy/') === -1) {
+
+    if (
+      proxied &&
+      proxied.indexOf('/_proxy/') !== -1 &&
+      rawHref.indexOf('/_proxy/') === -1
+    ) {
       e.preventDefault();
       window.location.assign(proxied);
     }
   }, true);
 
-  // 5. Intercept window.open for same-site URLs
   if (window.open) {
     var origWinOpen = window.open;
+
     window.open = function(url, target, features) {
-      if (typeof url === 'string') url = toProxyUrl(url);
+      if (typeof url === 'string') {
+        url = toProxyUrl(url);
+      }
+
       return origWinOpen.call(this, url, target, features);
     };
   }
 
-  // 6. Preserve shortened URL in browser address bar on SPA history mutations
   if (window.history) {
     var origPush = history.pushState;
     var origReplace = history.replaceState;
+
     history.pushState = function(state, title, url) {
       return origPush.call(this, state, title, SHORT_PATH);
     };
+
     history.replaceState = function(state, title, url) {
       return origReplace.call(this, state, title, SHORT_PATH);
     };
   }
 
-  // 7. Client-side critical resource failure & blank-page fallback to original URL (no loop)
   var failedStylesheets = 0;
   var failedScripts = 0;
   var fallbackTriggered = false;
@@ -464,9 +619,13 @@ function buildProxyShim(finalUrl, code, baseDomain) {
   function triggerOriginalFallback() {
     if (fallbackTriggered) return;
     if (!FINAL_URL || !/^https?:\\/\\//i.test(FINAL_URL)) return;
+
     try {
       if (new URL(FINAL_URL).origin === window.location.origin) return;
-    } catch (e) { return; }
+    } catch (e) {
+      return;
+    }
+
     fallbackTriggered = true;
     // window.location.replace(FINAL_URL);
   }
@@ -474,7 +633,9 @@ function buildProxyShim(finalUrl, code, baseDomain) {
   window.addEventListener('error', function(e) {
     var t = e && e.target;
     if (!t || !t.tagName) return;
+
     var tag = t.tagName.toUpperCase();
+
     if (tag === 'LINK' && t.rel && t.rel.toLowerCase() === 'stylesheet') {
       failedStylesheets++;
     } else if (tag === 'SCRIPT') {
@@ -484,10 +645,17 @@ function buildProxyShim(finalUrl, code, baseDomain) {
 
   window.addEventListener('DOMContentLoaded', function() {
     setTimeout(function() {
-      var textLen = document.body && document.body.innerText ? document.body.innerText.trim().length : 0;
+      var textLen = document.body && document.body.innerText
+        ? document.body.innerText.trim().length
+        : 0;
+
       var imgCount = document.images ? document.images.length : 0;
       var isBlank = textLen < 20 && imgCount === 0;
-      var criticalResourcesBroken = (failedStylesheets >= 2 && document.styleSheets.length === 0) || failedScripts >= 4;
+
+      var criticalResourcesBroken =
+        (failedStylesheets >= 2 && document.styleSheets.length === 0) ||
+        failedScripts >= 4;
+
       if (isBlank || criticalResourcesBroken) {
         triggerOriginalFallback();
       }
@@ -500,38 +668,45 @@ function buildProxyShim(finalUrl, code, baseDomain) {
 function rewriteHtmlTagAttributes(tagHtml, finalUrl, code, baseDomain) {
   let out = tagHtml;
 
-  // Strip integrity="..." on rewritten tags so CSS/JS rewriting never triggers SRI mismatch
   if (/\bintegrity\s*=/i.test(out)) {
     out = out.replace(/\s*\bintegrity\s*=\s*(["'])[^"']*\1/gi, '');
   }
 
   out = out.replace(
     /(\b(?:src|poster|data-src)\s*=\s*)(["'])([^"']+)\2/gi,
-    (m, prefix, quote, ref) => `${prefix}${quote}${rewriteAssetUrl(ref, finalUrl, code, baseDomain)}${quote}`
+    (m, prefix, quote, ref) =>
+      `${prefix}${quote}${rewriteAssetUrl(ref, finalUrl, code, baseDomain)}${quote}`
   );
 
   out = out.replace(
     /(\bsrcset\s*=\s*)(["'])([^"']+)\2/gi,
-    (m, prefix, quote, val) => `${prefix}${quote}${rewriteSrcset(val, finalUrl, code, baseDomain)}${quote}`
+    (m, prefix, quote, val) =>
+      `${prefix}${quote}${rewriteSrcset(val, finalUrl, code, baseDomain)}${quote}`
   );
 
-  if (/^<(?:link|a|area)\b/i.test(out) && !/\brel\s*=\s*["']?(?:preconnect|dns-prefetch)\b/i.test(out)) {
+  if (
+    /^<(?:link|a|area)\b/i.test(out) &&
+    !/\brel\s*=\s*["']?(?:preconnect|dns-prefetch)\b/i.test(out)
+  ) {
     out = out.replace(
       /(\bhref\s*=\s*)(["'])([^"']+)\2/gi,
-      (m, prefix, quote, ref) => `${prefix}${quote}${rewriteAssetUrl(ref, finalUrl, code, baseDomain)}${quote}`
+      (m, prefix, quote, ref) =>
+        `${prefix}${quote}${rewriteAssetUrl(ref, finalUrl, code, baseDomain)}${quote}`
     );
   }
 
   if (/^<form\b/i.test(out)) {
     out = out.replace(
       /(\baction\s*=\s*)(["'])([^"']+)\2/gi,
-      (m, prefix, quote, ref) => `${prefix}${quote}${rewriteAssetUrl(ref, finalUrl, code, baseDomain)}${quote}`
+      (m, prefix, quote, ref) =>
+        `${prefix}${quote}${rewriteAssetUrl(ref, finalUrl, code, baseDomain)}${quote}`
     );
   }
 
   out = out.replace(
     /(\bstyle\s*=\s*)(["'])([^"']+)\2/gi,
-    (m, prefix, quote, cssVal) => `${prefix}${quote}${rewriteCss(cssVal, finalUrl, code, baseDomain)}${quote}`
+    (m, prefix, quote, cssVal) =>
+      `${prefix}${quote}${rewriteCss(cssVal, finalUrl, code, baseDomain)}${quote}`
   );
 
   return out;
@@ -541,7 +716,9 @@ function rewriteHtml(htmlText, finalUrl, code) {
   const parsedFinal = new URL(finalUrl);
   const baseDomain = getBaseDomain(parsedFinal.hostname);
 
-  const tokens = htmlText.split(/(<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>)/gi);
+  const tokens = htmlText.split(
+    /(<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>)/gi
+  );
 
   const rebuilt = tokens.map((part) => {
     if (/^<script\b/i.test(part)) {
@@ -549,6 +726,7 @@ function rewriteHtml(htmlText, finalUrl, code) {
         rewriteHtmlTagAttributes(openTag, finalUrl, code, baseDomain)
       );
     }
+
     if (/^<style\b/i.test(part)) {
       return part.replace(
         /^(<style\b[^>]*>)([\s\S]*?)(<\/style>)$/i,
@@ -558,9 +736,14 @@ function rewriteHtml(htmlText, finalUrl, code) {
     }
 
     return part.replace(/<[^>]+>/g, (tag) => {
-      if (tag.startsWith('<!--') || tag.startsWith('</') || tag.startsWith('<!')) {
+      if (
+        tag.startsWith('<!--') ||
+        tag.startsWith('</') ||
+        tag.startsWith('<!')
+      ) {
         return tag;
       }
+
       return rewriteHtmlTagAttributes(tag, finalUrl, code, baseDomain);
     });
   }).join('');
