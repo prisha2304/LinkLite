@@ -89,6 +89,43 @@ async function request(url, options = {}) {
 }
 
 export const api = {
+  // Health & Wake-up (idempotent GET only)
+  checkHealth: async (timeoutMs = 8000) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${API_BASE}/api/health`, {
+        method: 'GET',
+        signal: controller.signal
+      });
+      if (!res.ok) return false;
+      const data = await res.json().catch(() => ({}));
+      return data.status === 'ok';
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
+  wakeBackend: async ({ onWaking, maxWaitMs = 60000 } = {}) => {
+    const start = Date.now();
+    // Fast initial probe (2.5s); if slow or sleeping, show waking UI and poll with backoff
+    const quickOk = await api.checkHealth(2500);
+    if (quickOk) return true;
+
+    if (onWaking) onWaking();
+
+    let delayMs = 2000;
+    while (Date.now() - start < maxWaitMs) {
+      await new Promise((r) => setTimeout(r, delayMs));
+      const ok = await api.checkHealth(8000);
+      if (ok) return true;
+      delayMs = Math.min(delayMs + 1000, 5000);
+    }
+    return false;
+  },
+
   // Auth & Profile
   getMe: () => request('/api/auth/me'),
   getProfile: () => request('/api/auth/profile'),

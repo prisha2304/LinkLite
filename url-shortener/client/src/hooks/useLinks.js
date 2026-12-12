@@ -8,7 +8,7 @@ export function useLinks() {
     throw new Error('useLinks must be used inside a LinksProvider');
   }
 
-  const { state, dispatch, refreshData, checkAuth, openQrModal } = ctx;
+  const { state, dispatch, refreshData, checkAuth, retryWakeUp, openQrModal } = ctx;
 
   const filteredLinks = useMemo(() => {
     const query = state.search.trim().toLowerCase();
@@ -88,6 +88,7 @@ export function useLinks() {
     filteredLinks,
     refreshData,
     checkAuth,
+    retryWakeUp,
     clearAuthError: () => dispatch({ type: 'CLEAR_AUTH_ERROR' }),
     openQrModal,
     closeQrModal: () => dispatch({ type: 'CLOSE_QR_MODAL' }),

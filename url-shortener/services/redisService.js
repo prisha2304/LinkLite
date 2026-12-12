@@ -182,6 +182,38 @@ class RedisService {
     }
   }
 
+  /**
+   * Read-only diagnostic inspection of url:code:* keys using non-blocking SCAN.
+   * Returns only key name, Redis data type, and remaining TTL (never values or secrets).
+   */
+  async inspectCachedUrlKeys({ limit = 100 } = {}) {
+    if (!this.isAvailable()) {
+      return { available: false, keys: [], count: 0, truncated: false };
+    }
+
+    const maxKeys = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 200);
+    const keys = [];
+    let truncated = false;
+
+    try {
+      for await (const key of this.client.scanIterator({ MATCH: 'url:code:*', COUNT: 50 })) {
+        if (keys.length >= maxKeys) {
+          truncated = true;
+          break;
+        }
+        const [type, ttlSeconds] = await Promise.all([
+          this.client.type(key),
+          this.client.ttl(key)
+        ]);
+        keys.push({ key, type, ttlSeconds });
+      }
+      return { available: true, keys, count: keys.length, truncated };
+    } catch (err) {
+      logger.warn('Redis diagnostic SCAN failed', { error: err.message });
+      throw err;
+    }
+  }
+
   async disconnect() {
     if (this.client) {
       try {

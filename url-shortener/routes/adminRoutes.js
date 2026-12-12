@@ -10,6 +10,25 @@ const router = express.Router();
 
 router.use(requireAuth, requireAdmin);
 
+// GET /api/admin/cache -> Read-only diagnostic view of cached url:code:* keys & TTLs
+router.get('/cache', async (req, res, next) => {
+  try {
+    const result = await redisService.inspectCachedUrlKeys({ limit: req.query.limit });
+    if (!result.available) {
+      return res.status(200).json({
+        available: false,
+        message: 'Redis cache is currently unavailable or disabled.',
+        count: 0,
+        truncated: false,
+        keys: []
+      });
+    }
+    return res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/admin/analytics
 router.get('/analytics', async (req, res, next) => {
   try {

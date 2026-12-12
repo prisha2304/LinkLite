@@ -8,7 +8,7 @@
     "client": "npm --prefix client run dev",
     "client:build": "npm --prefix client run build",
     "seed:admin": "node seedAdmin.js",
-    "test": "node tests/oauthExchange.test.js"
+    "test": "node tests/oauthExchange.test.js && node tests/adminCache.test.js"
   },
   "keywords": [
     "url-shortener",

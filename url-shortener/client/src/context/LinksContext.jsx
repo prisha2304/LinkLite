@@ -35,6 +35,7 @@ const OAUTH_ERROR_MESSAGES = {
 const initialState = {
   user: null,
   authLoading: true,
+  backendStatus: 'checking', // 'checking' | 'waking' | 'ready' | 'unavailable'
   authError: '',
   links: [],
   analytics: null,
@@ -67,6 +68,8 @@ function linksReducer(state, action) {
       return { ...state, loading: false, error: action.payload };
     case 'SET_USER':
       return { ...state, user: action.payload, authLoading: false };
+    case 'SET_BACKEND_STATUS':
+      return { ...state, backendStatus: action.payload };
     case 'SET_AUTH_ERROR':
       return { ...state, authError: action.payload || '' };
     case 'CLEAR_AUTH_ERROR':
@@ -163,44 +166,56 @@ export function LinksProvider({ children }) {
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    async function initAuth() {
-      const params = new URLSearchParams(window.location.search);
-      const oauthCode = params.get('oauth_code');
-      const authStatus = params.get('auth');
-      const authReason = params.get('reason');
-      const hasAuthParam = params.has('auth') || params.has('reason');
+  const initBackendAndAuth = useCallback(async () => {
+    dispatch({ type: 'SET_BACKEND_STATUS', payload: 'checking' });
 
-      if (authStatus === 'error') {
-        const msg =
-          OAUTH_ERROR_MESSAGES[authReason] ||
-          'Google sign-in could not be completed. Please try again or sign in with email and password.';
-        dispatch({ type: 'SET_AUTH_ERROR', payload: msg });
-      }
+    const ready = await api.wakeBackend({
+      onWaking: () => dispatch({ type: 'SET_BACKEND_STATUS', payload: 'waking' }),
+      maxWaitMs: 65000
+    });
 
-      if (oauthCode) {
-        try {
-          await runSingleOAuthExchange(oauthCode);
-        } catch {
-          dispatch({ type: 'SET_AUTH_ERROR', payload: OAUTH_ERROR_MESSAGES.exchange_expired });
-        }
-      }
+    if (!ready) {
+      dispatch({ type: 'SET_BACKEND_STATUS', payload: 'unavailable' });
+      dispatch({ type: 'SET_USER', payload: null });
+      return;
+    }
 
-      if (oauthCode || hasAuthParam) {
-        window.history.replaceState({}, document.title, window.location.pathname);
-      }
+    dispatch({ type: 'SET_BACKEND_STATUS', payload: 'ready' });
 
-      const authenticatedUser = await checkAuth();
-      if (active && authenticatedUser) {
-        dispatch({ type: 'CLEAR_AUTH_ERROR' });
-        refreshData('');
+    const params = new URLSearchParams(window.location.search);
+    const oauthCode = params.get('oauth_code');
+    const authStatus = params.get('auth');
+    const authReason = params.get('reason');
+    const hasAuthParam = params.has('auth') || params.has('reason');
+
+    if (authStatus === 'error') {
+      const msg =
+        OAUTH_ERROR_MESSAGES[authReason] ||
+        'Google sign-in could not be completed. Please try again or sign in with email and password.';
+      dispatch({ type: 'SET_AUTH_ERROR', payload: msg });
+    }
+
+    if (oauthCode) {
+      try {
+        await runSingleOAuthExchange(oauthCode);
+      } catch {
+        dispatch({ type: 'SET_AUTH_ERROR', payload: OAUTH_ERROR_MESSAGES.exchange_expired });
       }
     }
-    initAuth();
-    return () => {
-      active = false;
-    };
+
+    if (oauthCode || hasAuthParam) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
+    const authenticatedUser = await checkAuth();
+    if (authenticatedUser) {
+      dispatch({ type: 'CLEAR_AUTH_ERROR' });
+      refreshData('');
+    }
+  }, [checkAuth, refreshData]);
+
+  useEffect(() => {
+    initBackendAndAuth();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -219,6 +234,7 @@ export function LinksProvider({ children }) {
     dispatch,
     refreshData,
     checkAuth,
+    retryWakeUp: initBackendAndAuth,
     openQrModal
   };
 

@@ -5,6 +5,7 @@ import Footer from './components/Footer';
 import EditModal from './components/EditModal';
 import QrModal from './components/QrModal';
 import ProtectedRoute from './components/ProtectedRoute';
+import BackendWakeGate from './components/BackendWakeGate';
 
 import HomePage from './pages/HomePage';
 import LoginPage from './pages/LoginPage';
@@ -27,7 +28,8 @@ export default function App() {
           <Navbar />
 
           <main className="main-container">
-            <Routes>
+            <BackendWakeGate>
+              <Routes>
               {/* Public Routes */}
               <Route path="/" element={<HomePage />} />
               <Route path="/login" element={<LoginPage />} />
@@ -85,6 +87,7 @@ export default function App() {
 
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
+            </BackendWakeGate>
           </main>
 
           <Footer />
