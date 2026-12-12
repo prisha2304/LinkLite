@@ -1,2 +1,12 @@
 node_modules/
 .env
+# Frontend build output
+client/dist/
+
+# Runtime logs
+logs/
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
