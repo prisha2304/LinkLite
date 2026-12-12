@@ -459,7 +459,7 @@ function buildProxyShim(finalUrl, code, baseDomain) {
       if (new URL(FINAL_URL).origin === window.location.origin) return;
     } catch (e) { return; }
     fallbackTriggered = true;
-    window.location.replace(FINAL_URL);
+    // window.location.replace(FINAL_URL);
   }
 
   window.addEventListener('error', function(e) {
