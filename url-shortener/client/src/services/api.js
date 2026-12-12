@@ -29,14 +29,20 @@ export function getAvatarUrl(avatar) {
 
 async function request(url, options = {}) {
   const fullUrl = url.startsWith('http') ? url : `${API_BASE}${url}`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+  const headers = { ...(options.headers || {}) };
+  if (options.body && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+
   try {
     const res = await fetch(fullUrl, {
       credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(options.headers || {})
-      },
-      ...options
+      ...options,
+      headers,
+      signal: controller.signal
     });
 
     const data = await res.json().catch(() => ({}));
@@ -45,10 +51,15 @@ async function request(url, options = {}) {
     }
     return data;
   } catch (err) {
+    if (err.name === 'AbortError') {
+      throw new Error('Request timed out while contacting the LinkLite server.');
+    }
     if (err.name === 'TypeError' && err.message.toLowerCase().includes('fetch')) {
       throw new Error('Unable to connect to the LinkLite server. Please verify the backend is running.');
     }
     throw err;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
