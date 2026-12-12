@@ -80,8 +80,38 @@ router.all('/_proxy/:code', async (req, res) => {
     }
 
     const baseDomain = getBaseDomain(parsedOrigin.hostname);
-    if (!isSameSiteDomain(parsedTarget.hostname, baseDomain)) {
-      return res.status(403).send('Cross-origin asset proxying is not permitted.');
+
+    const targetHost = parsedTarget.hostname.toLowerCase();
+    const sourceHost = parsedOrigin.hostname.toLowerCase();
+
+    const isWikipediaSource =
+      sourceHost === 'wikipedia.org' ||
+      sourceHost.endsWith('.wikipedia.org');
+
+    const isWikimediaSource =
+      sourceHost === 'wikimedia.org' ||
+      sourceHost.endsWith('.wikimedia.org');
+
+    const isAllowedAssetHost =
+      isSameSiteDomain(targetHost, baseDomain) ||
+      (
+        (isWikipediaSource || isWikimediaSource) &&
+        (
+          targetHost === 'wikipedia.org' ||
+          targetHost.endsWith('.wikipedia.org') ||
+          targetHost === 'wikimedia.org' ||
+          targetHost.endsWith('.wikimedia.org')
+        )
+      );
+
+    if (
+      !['http:', 'https:'].includes(parsedTarget.protocol) ||
+      parsedTarget.username ||
+      parsedTarget.password ||
+      (parsedTarget.port && !['80', '443'].includes(parsedTarget.port)) ||
+      !isAllowedAssetHost
+    ) {
+      return res.status(403).send('Asset domain is not permitted.');
     }
 
     const upstreamCookie = extractUpstreamCookies(req.cookies, code);

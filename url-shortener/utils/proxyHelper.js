@@ -241,15 +241,13 @@ function analyzeUpstreamCompatibility(status, finalUrl, contentType, bodyText = 
 
 function rewriteAssetUrl(rawRef, baseUrl, code, baseDomain) {
   if (!rawRef) return rawRef;
+
   const trimmed = rawRef.trim();
+
   if (
     !trimmed ||
     trimmed.startsWith('#') ||
-    trimmed.startsWith('data:') ||
-    trimmed.startsWith('blob:') ||
-    trimmed.startsWith('javascript:') ||
-    trimmed.startsWith('mailto:') ||
-    trimmed.startsWith('tel:') ||
+    /^(data:|blob:|javascript:|mailto:|tel:)/i.test(trimmed) ||
     trimmed.startsWith('/_proxy/')
   ) {
     return rawRef;
@@ -257,13 +255,17 @@ function rewriteAssetUrl(rawRef, baseUrl, code, baseDomain) {
 
   try {
     const resolved = new URL(trimmed, baseUrl);
+
     if (
-      (resolved.protocol === 'http:' || resolved.protocol === 'https:') &&
-      isSameSiteDomain(resolved.hostname, baseDomain)
+      !['http:', 'https:'].includes(resolved.protocol) ||
+      resolved.username ||
+      resolved.password ||
+      (resolved.port && !['80', '443'].includes(resolved.port))
     ) {
-      return `/_proxy/${encodeURIComponent(code)}?url=${encodeURIComponent(resolved.href)}`;
+      return rawRef;
     }
-    return resolved.href;
+
+    return `/_proxy/$DIL0?url=$DIL1`;
   } catch {
     return rawRef;
   }
