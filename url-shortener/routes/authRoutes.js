@@ -56,6 +56,82 @@ async function consumeOAuthExchangeCode(code) {
   return null;
 }
 
+/**
+ * Safely resolves or links a Google OAuth profile to a User record:
+ * 1. Lookup by googleId first.
+ * 2. Otherwise require profile.email_verified === true before linking by normalized email.
+ * 3. Never overwrite existing passwordHash/passwordSalt/role or create duplicate email accounts.
+ * 4. Reject mismatched googleId <-> email pairs.
+ */
+async function resolveGoogleOAuthUser(profile, UserModel = User) {
+  const googleSub = profile && profile.sub ? String(profile.sub).trim() : '';
+  const normalizedEmail = profile && profile.email ? String(profile.email).trim().toLowerCase() : '';
+  const isEmailVerified = profile && profile.email_verified === true;
+
+  if (!googleSub || !normalizedEmail) {
+    const err = new Error('Missing required Google profile identifier or email.');
+    err.oauthReason = 'oauth_failed';
+    throw err;
+  }
+
+  // 1. Find existing user by Google ID first
+  let user = await UserModel.findOne({ googleId: googleSub });
+  if (user) {
+    if (user.email && user.email.toLowerCase() !== normalizedEmail) {
+      const err = new Error('Google ID is linked to a different email address.');
+      err.oauthReason = 'account_mismatch';
+      throw err;
+    }
+    if (!user.avatar && profile.picture) {
+      user.avatar = profile.picture;
+      await user.save();
+    }
+    return user;
+  }
+
+  // 2. Require verified email before linking to an existing email/password account or creating a new one
+  if (!isEmailVerified) {
+    const err = new Error('Google email address is not verified.');
+    err.oauthReason = 'email_not_verified';
+    throw err;
+  }
+
+  user = await UserModel.findOne({ email: normalizedEmail });
+  if (user) {
+    if (user.googleId && user.googleId !== googleSub) {
+      const err = new Error('This email is already linked to a different Google account.');
+      err.oauthReason = 'account_mismatch';
+      throw err;
+    }
+    user.googleId = googleSub;
+    if (!user.avatar && profile.picture) {
+      user.avatar = profile.picture;
+    }
+    await user.save();
+    return user;
+  }
+
+  // 3. Create new customer account for verified Google user
+  let baseUsername = (profile.name || normalizedEmail.split('@')[0])
+    .replace(/[^a-zA-Z0-9-_]/g, '')
+    .slice(0, 20);
+  if (baseUsername.length < 3) baseUsername = `user_${googleSub.slice(0, 5)}`;
+
+  let finalUsername = baseUsername;
+  let counter = 1;
+  while (await UserModel.exists({ username: finalUsername })) {
+    finalUsername = `${baseUsername}${counter++}`;
+  }
+
+  return UserModel.create({
+    username: finalUsername,
+    email: normalizedEmail,
+    googleId: googleSub,
+    avatar: profile.picture || '',
+    role: 'customer'
+  });
+}
+
 // POST /api/auth/signup -> Register a new customer account
 router.post('/signup', authRateLimiter, async (req, res, next) => {
   try {
@@ -438,11 +514,12 @@ router.get('/google/callback', async (req, res) => {
   });
 
   if (oauthError || !code || !clientId || !clientSecret) {
+    const reason = oauthError ? 'oauth_denied' : 'oauth_failed';
     logger.warn('Google OAuth callback missing code or returned error', {
       requestId: req.requestId,
       oauthError: oauthError || 'missing_code_or_credentials'
     });
-    return res.redirect(`${clientUrl}/?auth=error`);
+    return res.redirect(`${clientUrl}/?auth=error&reason=${reason}`);
   }
 
   try {
@@ -467,7 +544,7 @@ router.get('/google/callback', async (req, res) => {
     });
 
     if (!tokenRes.ok || !tokenData.access_token) {
-      return res.redirect(`${clientUrl}/?auth=error`);
+      return res.redirect(`${clientUrl}/?auth=error&reason=token_exchange_failed`);
     }
 
     const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
@@ -477,41 +554,15 @@ router.get('/google/callback', async (req, res) => {
     logger.info('Google OAuth userinfo response', {
       requestId: req.requestId,
       ok: profileRes.ok,
-      hasEmail: Boolean(profile && profile.email)
+      hasEmail: Boolean(profile && profile.email),
+      emailVerified: Boolean(profile && profile.email_verified === true)
     });
 
     if (!profile || !profile.email) {
-      return res.redirect(`${clientUrl}/?auth=error`);
+      return res.redirect(`${clientUrl}/?auth=error&reason=oauth_failed`);
     }
 
-    let user = await User.findOne({
-      $or: [{ googleId: profile.sub }, { email: profile.email.toLowerCase() }]
-    });
-
-    if (user) {
-      if (!user.googleId) user.googleId = profile.sub;
-      if (!user.avatar && profile.picture) user.avatar = profile.picture;
-      await user.save();
-    } else {
-      let baseUsername = (profile.name || profile.email.split('@')[0])
-        .replace(/[^a-zA-Z0-9-_]/g, '')
-        .slice(0, 20);
-      if (baseUsername.length < 3) baseUsername = `user_${profile.sub.slice(0, 5)}`;
-
-      let finalUsername = baseUsername;
-      let counter = 1;
-      while (await User.exists({ username: finalUsername })) {
-        finalUsername = `${baseUsername}${counter++}`;
-      }
-
-      user = await User.create({
-        username: finalUsername,
-        email: profile.email.toLowerCase(),
-        googleId: profile.sub,
-        avatar: profile.picture || '',
-        role: 'customer'
-      });
-    }
+    const user = await resolveGoogleOAuthUser(profile);
 
     const token = signToken(user);
     setAuthCookie(res, token);
@@ -525,8 +576,13 @@ router.get('/google/callback', async (req, res) => {
 
     return res.redirect(`${clientUrl}/?auth=google_success&oauth_code=${exchangeCode}`);
   } catch (err) {
-    logger.error('Google OAuth callback error', { requestId: req.requestId, error: err.message });
-    return res.redirect(`${clientUrl}/?auth=error`);
+    const reason = err.oauthReason || 'oauth_failed';
+    logger.error('Google OAuth callback error', {
+      requestId: req.requestId,
+      reason,
+      error: err.message
+    });
+    return res.redirect(`${clientUrl}/?auth=error&reason=${encodeURIComponent(reason)}`);
   }
 });
 
@@ -579,3 +635,4 @@ router.post('/google', async (req, res, next) => {
 });
 
 module.exports = router;
+module.exports.resolveGoogleOAuthUser = resolveGoogleOAuthUser;

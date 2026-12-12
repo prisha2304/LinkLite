@@ -3,7 +3,7 @@ import ShortenForm from '../components/ShortenForm';
 import { useLinks } from '../hooks/useLinks';
 
 export default function HomePage() {
-  const { user, authLoading } = useLinks();
+  const { user, authLoading, authError, clearAuthError } = useLinks();
 
   if (authLoading) {
     return (
@@ -30,6 +30,29 @@ export default function HomePage() {
           Clean, secure, and customizable short links with real-time analytics, QR codes, and password protection.
         </p>
       </header>
+
+      {authError && (
+        <div
+          className="alert-box alert-error"
+          style={{
+            marginBottom: '1.25rem',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '0.75rem'
+          }}
+        >
+          <span>{authError}</span>
+          <button
+            type="button"
+            onClick={clearAuthError}
+            className="btn btn-sm btn-outline"
+            style={{ padding: '0.2rem 0.5rem' }}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <ShortenForm />
 

@@ -4,6 +4,7 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const mongoose = require('mongoose');
 const connectDB = require('../config/db');
 const User = require('../models/User');
+const { resolveGoogleOAuthUser } = require('../routes/authRoutes');
 
 const PORT = 3094;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -23,8 +24,140 @@ async function waitForServer() {
   throw new Error('Server did not start in time');
 }
 
+function createInMemoryUserModel(initialUsers = []) {
+  const records = initialUsers.map((u) => ({
+    ...u,
+    save: async function () {
+      return this;
+    }
+  }));
+
+  return {
+    records,
+    async findOne(query) {
+      return (
+        records.find((r) => {
+          if (query.googleId !== undefined) return r.googleId === query.googleId;
+          if (query.email !== undefined) return r.email === query.email;
+          return false;
+        }) || null
+      );
+    },
+    async exists(query) {
+      return records.some((r) => {
+        if (query.username !== undefined) return r.username === query.username;
+        return false;
+      });
+    },
+    async create(doc) {
+      const created = {
+        _id: `mock_${records.length + 1}`,
+        ...doc,
+        save: async function () {
+          return this;
+        }
+      };
+      records.push(created);
+      return created;
+    }
+  };
+}
+
+async function runAccountLinkingUnitTests() {
+  // Case A: Existing email/password user + verified Google email -> safely links googleId & preserves password/role/data
+  const mockA = createInMemoryUserModel([
+    {
+      _id: 'user_existing_1',
+      username: 'mainuser',
+      email: 'main@example.com',
+      passwordHash: 'existing_hash_123',
+      passwordSalt: 'existing_salt_123',
+      googleId: null,
+      avatar: '',
+      role: 'customer'
+    }
+  ]);
+
+  const linkedUser = await resolveGoogleOAuthUser(
+    {
+      sub: 'google_sub_111',
+      email: 'MAIN@example.com',
+      email_verified: true,
+      picture: 'https://lh3.googleusercontent.com/avatar.png',
+      name: 'Main User'
+    },
+    mockA
+  );
+  assert(linkedUser._id === 'user_existing_1', 'Should reuse existing user without creating duplicate');
+  assert(mockA.records.length === 1, 'Should not create duplicate user');
+  assert(linkedUser.googleId === 'google_sub_111', 'Should link googleId');
+  assert(linkedUser.passwordHash === 'existing_hash_123', 'Must preserve existing passwordHash');
+  assert(linkedUser.passwordSalt === 'existing_salt_123', 'Must preserve existing passwordSalt');
+  assert(linkedUser.role === 'customer', 'Must preserve existing role');
+  console.log('✓ Unit 1: Verified email safely links Google ID and preserves password, role & account');
+
+  // Case B: Unverified Google email -> MUST reject and NOT link
+  const mockB = createInMemoryUserModel([
+    {
+      _id: 'user_existing_2',
+      username: 'victim',
+      email: 'victim@example.com',
+      passwordHash: 'hash_abc',
+      passwordSalt: 'salt_abc',
+      googleId: null,
+      role: 'customer'
+    }
+  ]);
+  let unverifiedRejected = false;
+  try {
+    await resolveGoogleOAuthUser(
+      { sub: 'google_sub_222', email: 'victim@example.com', email_verified: false },
+      mockB
+    );
+  } catch (err) {
+    unverifiedRejected = err.oauthReason === 'email_not_verified';
+  }
+  assert(unverifiedRejected, 'Unverified Google email must be rejected');
+  assert(mockB.records[0].googleId === null, 'Unverified email must NOT link googleId');
+  console.log('✓ Unit 2: Unverified Google email rejected without linking');
+
+  // Case C: Returning Google ID login -> finds user by googleId first
+  const returningUser = await resolveGoogleOAuthUser(
+    { sub: 'google_sub_111', email: 'main@example.com', email_verified: true },
+    mockA
+  );
+  assert(returningUser._id === 'user_existing_1', 'Should find existing user by googleId first');
+  console.log('✓ Unit 3: Google ID lookup succeeds on subsequent logins');
+
+  // Case D: Account mismatch (email already linked to a different googleId) -> MUST reject
+  let mismatchRejected = false;
+  try {
+    await resolveGoogleOAuthUser(
+      { sub: 'google_sub_DIFFERENT', email: 'main@example.com', email_verified: true },
+      mockA
+    );
+  } catch (err) {
+    mismatchRejected = err.oauthReason === 'account_mismatch';
+  }
+  assert(mismatchRejected, 'Mismatched Google ID for existing linked email must be rejected');
+
+  // Case E: Mismatch (googleId linked to different email) -> MUST reject
+  let reverseMismatch = false;
+  try {
+    await resolveGoogleOAuthUser(
+      { sub: 'google_sub_111', email: 'other@example.com', email_verified: true },
+      mockA
+    );
+  } catch (err) {
+    reverseMismatch = err.oauthReason === 'account_mismatch';
+  }
+  assert(reverseMismatch, 'Mismatched email for existing googleId must be rejected');
+  console.log('✓ Unit 4: Mismatched Google ID / email linking rejected');
+}
+
 async function run() {
-  // Force Google demo fallback (unset GOOGLE_CLIENT_ID) to test full OAuth redirect -> oauth_code -> exchange -> /api/auth/me
+  await runAccountLinkingUnitTests();
+
   const srv = spawn('node', ['server.js'], {
     cwd: path.join(__dirname, '..'),
     env: {
@@ -40,7 +173,6 @@ async function run() {
   try {
     await waitForServer();
 
-    // 1. Trigger /api/auth/google -> must redirect with ?auth=google_success&oauth_code=<48-hex> (NO JWT in URL!)
     const gRes = await fetch(`${BASE}/api/auth/google`, { redirect: 'manual' });
     assert(gRes.status === 302, `Expected 302 from /api/auth/google, got ${gRes.status}`);
     const loc = gRes.headers.get('location') || '';
@@ -51,7 +183,6 @@ async function run() {
     assert(!loc.includes('eyJ'), 'JWT must NEVER appear in redirect URL');
     console.log('✓ 1. /api/auth/google redirected with single-use oauth_code (no JWT in URL)');
 
-    // 2. Exchange oauth_code via POST /api/auth/oauth-exchange
     const ex1 = await fetch(`${BASE}/api/auth/oauth-exchange`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -61,7 +192,6 @@ async function run() {
     assert(ex1.status === 200 && ex1Data.token && ex1Data.user?.email, 'OAuth exchange failed');
     console.log('✓ 2. POST /api/auth/oauth-exchange returned JWT token and user');
 
-    // 3. Reuse of same oauth_code MUST fail (single-use enforcement)
     const ex2 = await fetch(`${BASE}/api/auth/oauth-exchange`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -70,7 +200,6 @@ async function run() {
     assert(ex2.status === 400, `Expected 400 on reused oauth_code, got ${ex2.status}`);
     console.log('✓ 3. Reusing oauth_code rejected with 400 (single-use verified)');
 
-    // 4. GET /api/auth/me with Bearer token (simulating cross-origin browser with third-party cookies blocked)
     const meRes = await fetch(`${BASE}/api/auth/me`, {
       headers: { Authorization: `Bearer ${ex1Data.token}` }
     });
@@ -78,7 +207,7 @@ async function run() {
     assert(meRes.status === 200 && meData.user && meData.user.email === ex1Data.user.email, '/api/auth/me failed with Bearer token');
     console.log('✓ 4. GET /api/auth/me authenticated user via Bearer token without cookies');
 
-    console.log('\nALL GOOGLE OAUTH REGRESSION TESTS PASSED!');
+    console.log('\nALL GOOGLE OAUTH LINKING & REGRESSION TESTS PASSED!');
   } finally {
     srv.kill();
     await connectDB();

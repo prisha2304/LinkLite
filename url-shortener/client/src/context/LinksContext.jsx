@@ -24,9 +24,18 @@ export function getLinkStatus(link) {
   return 'active';
 }
 
+const OAUTH_ERROR_MESSAGES = {
+  email_not_verified: 'Your Google email address is not verified. Please verify your email with Google and try again.',
+  account_mismatch: 'This email is already linked to a different Google account. Please sign in with your email and password.',
+  oauth_denied: 'Google sign-in was cancelled or denied.',
+  token_exchange_failed: 'Could not complete Google token exchange. Please try again.',
+  exchange_expired: 'Your Google login session expired. Please try signing in again.'
+};
+
 const initialState = {
   user: null,
   authLoading: true,
+  authError: '',
   links: [],
   analytics: null,
   loading: false,
@@ -58,6 +67,10 @@ function linksReducer(state, action) {
       return { ...state, loading: false, error: action.payload };
     case 'SET_USER':
       return { ...state, user: action.payload, authLoading: false };
+    case 'SET_AUTH_ERROR':
+      return { ...state, authError: action.payload || '' };
+    case 'CLEAR_AUTH_ERROR':
+      return { ...state, authError: '' };
     case 'CLEAR_PRIVATE_DATA':
       return {
         ...state,
@@ -155,13 +168,22 @@ export function LinksProvider({ children }) {
     async function initAuth() {
       const params = new URLSearchParams(window.location.search);
       const oauthCode = params.get('oauth_code');
-      const hasAuthParam = params.has('auth');
+      const authStatus = params.get('auth');
+      const authReason = params.get('reason');
+      const hasAuthParam = params.has('auth') || params.has('reason');
+
+      if (authStatus === 'error') {
+        const msg =
+          OAUTH_ERROR_MESSAGES[authReason] ||
+          'Google sign-in could not be completed. Please try again or sign in with email and password.';
+        dispatch({ type: 'SET_AUTH_ERROR', payload: msg });
+      }
 
       if (oauthCode) {
         try {
           await runSingleOAuthExchange(oauthCode);
         } catch {
-          // Fall back to cookie-based checkAuth if code exchange fails
+          dispatch({ type: 'SET_AUTH_ERROR', payload: OAUTH_ERROR_MESSAGES.exchange_expired });
         }
       }
 
@@ -171,6 +193,7 @@ export function LinksProvider({ children }) {
 
       const authenticatedUser = await checkAuth();
       if (active && authenticatedUser) {
+        dispatch({ type: 'CLEAR_AUTH_ERROR' });
         refreshData('');
       }
     }

@@ -4,7 +4,7 @@ import { api } from '../services/api';
 import { useLinks } from '../hooks/useLinks';
 
 export default function LoginPage() {
-  const { user, checkAuth, refreshData } = useLinks();
+  const { user, authError, clearAuthError, checkAuth, refreshData } = useLinks();
   const navigate = useNavigate();
 
   const [identifier, setIdentifier] = useState('');
@@ -38,6 +38,7 @@ export default function LoginPage() {
 
   const handleGoogleAuth = () => {
     setError('');
+    clearAuthError();
     setGoogleLoading(true);
     window.location.href = api.getGoogleAuthUrl();
   };
@@ -52,7 +53,11 @@ export default function LoginPage() {
       </header>
 
       <section className="card">
-        {error && <div className="alert-box alert-error" style={{ marginTop: 0, marginBottom: '1rem' }}>{error}</div>}
+        {(error || authError) && (
+          <div className="alert-box alert-error" style={{ marginTop: 0, marginBottom: '1rem' }}>
+            {error || authError}
+          </div>
+        )}
 
         <div style={{ marginBottom: '1.25rem' }}>
           <button

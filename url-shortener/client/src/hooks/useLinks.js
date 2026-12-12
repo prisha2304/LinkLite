@@ -88,6 +88,7 @@ export function useLinks() {
     filteredLinks,
     refreshData,
     checkAuth,
+    clearAuthError: () => dispatch({ type: 'CLEAR_AUTH_ERROR' }),
     openQrModal,
     closeQrModal: () => dispatch({ type: 'CLOSE_QR_MODAL' }),
     openEditModal: (link) => dispatch({ type: 'OPEN_EDIT_MODAL', payload: link }),
