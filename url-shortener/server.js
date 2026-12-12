@@ -18,9 +18,17 @@ const {
   clearAuthCookie,
   authenticateUser,
   requireAuth,
-  requireAdmin
+  requireAdmin,
+  signUnlockToken,
+  verifyUnlockToken
 } = require('./middleware/auth');
 const { uploadAvatar, UPLOADS_DIR } = require('./middleware/upload');
+const {
+  fetchWithSsrfGuard,
+  rewriteCss,
+  rewriteHtml,
+  applySafeResponseHeaders
+} = require('./utils/proxyHelper');
 
 // Initialize Express app
 const app = express();
@@ -35,7 +43,7 @@ const RESERVED_SLUGS = [
   'api', 'about.html', 'contact.html', 'style.css', 'script.js',
   'favicon.ico', 'index.html', 'auth', 'analytics', 'qr',
   'manage', 'about', 'contact', 'profile', 'login', 'register',
-  'dashboard', 'admin', 'unlock', 'uploads'
+  'dashboard', 'admin', 'unlock', 'uploads', '_proxy'
 ];
 
 // --- JSON File Helpers (Contact Messages) ---
@@ -1438,32 +1446,76 @@ app.post('/api/urls/:code/verify-password', async (req, res, next) => {
       return res.status(401).json({ error: 'Incorrect password. Access denied.' });
     }
 
-    // Password verified! Record click and handle one-time
-    link.clicks = (link.clicks || 0) + 1;
-    if (link.isOneTime) {
-      link.isUsed = true;
-    }
-    await link.save();
+    // Password verified! Issue short-lived unlock cookie so GET /:code serves masked content
+    const unlockToken = signUnlockToken(link.code);
+    res.setHeader(
+      'Set-Cookie',
+      `ll_unlock_${encodeURIComponent(link.code)}=${unlockToken}; HttpOnly; Path=/; SameSite=Lax; Max-Age=120`
+    );
 
-    // Record click log in MongoDB linked to the Url document
-    const { browser, device } = parseUserAgent(req.headers['user-agent']);
-    await Click.create({
-      url: link._id,
-      code: link.code,
-      timestamp: new Date(),
-      referrer: req.headers['referer'] || req.headers['referrer'] || 'Direct / None',
-      browser,
-      device,
-      country: 'Local / Unknown'
+    return res.status(200).json({
+      unlocked: true,
+      maskedUrl: `/${link.code}`,
+      redirectUrl: link.originalUrl
     });
-
-    return res.status(200).json({ redirectUrl: link.originalUrl });
   } catch (err) {
     next(err);
   }
 });
 
-// GET /:code -> Redirect handler
+// GET /_proxy/:code -> Scoped reverse-proxy for relative/same-origin assets (CSS, JS, images)
+app.get('/_proxy/:code', async (req, res) => {
+  try {
+    const code = req.params.code;
+    const targetUrl = req.query.url ? String(req.query.url) : '';
+
+    if (!targetUrl) {
+      return res.status(400).send('Missing target asset URL.');
+    }
+
+    const link = await Url.findOne({ code }).lean();
+    if (!link || !link.isActive) {
+      return res.status(403).send('Short link is inactive or does not exist.');
+    }
+
+    if (link.expiryDate && new Date(link.expiryDate) < new Date()) {
+      return res.status(410).send('Short link has expired.');
+    }
+
+    // Prevent open-proxy abuse: only allow assets sharing the destination's base domain
+    let parsedTarget;
+    let parsedOrigin;
+    try {
+      parsedTarget = new URL(targetUrl);
+      parsedOrigin = new URL(link.originalUrl);
+    } catch {
+      return res.status(400).send('Invalid asset URL.');
+    }
+
+    const baseHost = parsedOrigin.hostname.replace(/^www\./i, '').toLowerCase();
+    const targetHost = parsedTarget.hostname.replace(/^www\./i, '').toLowerCase();
+    if (targetHost !== baseHost && !targetHost.endsWith(`.${baseHost}`)) {
+      return res.status(403).send('Cross-origin asset proxying is not permitted.');
+    }
+
+    const { response: upstreamRes, finalUrl } = await fetchWithSsrfGuard(targetUrl, req.headers);
+    applySafeResponseHeaders(res, upstreamRes.headers);
+
+    const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/css')) {
+      const cssText = await upstreamRes.text();
+      const parsedFinal = new URL(finalUrl);
+      return res.status(upstreamRes.status).send(rewriteCss(cssText, finalUrl, code, parsedFinal.origin));
+    }
+
+    const buffer = Buffer.from(await upstreamRes.arrayBuffer());
+    return res.status(upstreamRes.status).send(buffer);
+  } catch (err) {
+    return res.status(502).send(`Asset proxy error: ${err.message}`);
+  }
+});
+
+// GET /:code -> Masked Reverse-Proxy Handler (keeps short URL in browser address bar)
 app.get('/:code', async (req, res, next) => {
   try {
     const code = req.params.code;
@@ -1501,12 +1553,19 @@ app.get('/:code', async (req, res, next) => {
 
     // 5. Check password protection
     if (link.isPasswordProtected) {
-      // Check query parameter ?pwd=... for quick API / bookmark access
       const queryPassword = req.query.pwd;
-      if (queryPassword && verifyPassword(queryPassword, link.passwordHash, link.passwordSalt)) {
-        // Correct query password -> proceed with redirect
-      } else {
-        // Serve a password entry prompt page
+      const unlockCookie = req.cookies ? req.cookies[`ll_unlock_${code}`] : null;
+      const hasValidQuery = queryPassword && verifyPassword(queryPassword, link.passwordHash, link.passwordSalt);
+      const hasValidCookie = unlockCookie && verifyUnlockToken(unlockCookie, code);
+
+      if (hasValidCookie) {
+        // Consume one-time unlock cookie
+        res.setHeader(
+          'Set-Cookie',
+          `ll_unlock_${encodeURIComponent(code)}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`
+        );
+      } else if (!hasValidQuery) {
+        // Serve a password entry prompt page (stays on /:code)
         return res.status(200).send(`
           <!DOCTYPE html>
           <html lang="en">
@@ -1550,7 +1609,7 @@ app.get('/:code', async (req, res, next) => {
                   errBox.style.display = 'none';
 
                   try {
-                    const res = await fetch('/api/urls/${code}/verify-password', {
+                    const res = await fetch('/api/urls/${encodeURIComponent(code)}/verify-password', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ password: pwd })
@@ -1563,7 +1622,7 @@ app.get('/:code', async (req, res, next) => {
                       btn.textContent = 'Unlock & Visit';
                       return;
                     }
-                    window.location.href = data.redirectUrl;
+                    window.location.reload();
                   } catch {
                     errBox.textContent = 'Network error while verifying password.';
                     errBox.style.display = 'block';
@@ -1578,14 +1637,38 @@ app.get('/:code', async (req, res, next) => {
       }
     }
 
-    // Access granted! Increment click count
+    // 6. Reverse-proxy fetch with SSRF protection (no silent fallback to 302 redirect)
+    let upstreamRes;
+    let finalUrl;
+    try {
+      const fetched = await fetchWithSsrfGuard(link.originalUrl, req.headers);
+      upstreamRes = fetched.response;
+      finalUrl = fetched.finalUrl;
+    } catch (proxyErr) {
+      return renderStatusPage(
+        res,
+        502,
+        'Unable to Display Masked Destination',
+        `LinkLite could not load this destination through URL masking: ${proxyErr.message}`
+      );
+    }
+
+    if (upstreamRes.status >= 400) {
+      return renderStatusPage(
+        res,
+        502,
+        'Destination Blocked Masking',
+        `The destination website responded with HTTP ${upstreamRes.status} and cannot be displayed through LinkLite URL masking.`
+      );
+    }
+
+    // 7. Proxy succeeded! Record click & one-time consumption
     link.clicks = (link.clicks || 0) + 1;
     if (link.isOneTime) {
       link.isUsed = true;
     }
     await link.save();
 
-    // Record click log in MongoDB linked to the Url document
     const { browser, device } = parseUserAgent(req.headers['user-agent']);
     await Click.create({
       url: link._id,
@@ -1597,8 +1680,24 @@ app.get('/:code', async (req, res, next) => {
       country: 'Local / Unknown'
     });
 
-    // Perform HTTP 302 redirect
-    return res.redirect(302, link.originalUrl);
+    // 8. Return proxied response while keeping short URL in address bar
+    applySafeResponseHeaders(res, upstreamRes.headers);
+    const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+
+    if (contentType.includes('text/html')) {
+      const htmlText = await upstreamRes.text();
+      const rewrittenHtml = rewriteHtml(htmlText, finalUrl, link.code);
+      return res.status(upstreamRes.status).send(rewrittenHtml);
+    }
+
+    if (contentType.includes('text/css')) {
+      const cssText = await upstreamRes.text();
+      const parsedFinal = new URL(finalUrl);
+      return res.status(upstreamRes.status).send(rewriteCss(cssText, finalUrl, link.code, parsedFinal.origin));
+    }
+
+    const buffer = Buffer.from(await upstreamRes.arrayBuffer());
+    return res.status(upstreamRes.status).send(buffer);
   } catch (err) {
     next(err);
   }

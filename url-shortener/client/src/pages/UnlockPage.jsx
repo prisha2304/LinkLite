@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { api } from '../services/api';
+import { api, getShortUrl } from '../services/api';
 
 export default function UnlockPage() {
   const { code } = useParams();
@@ -15,10 +15,11 @@ export default function UnlockPage() {
 
     try {
       const data = await api.verifyLinkPassword(code, password);
-      if (data.redirectUrl) {
-        window.location.href = data.redirectUrl;
+      if (data.unlocked || data.maskedUrl) {
+        window.location.href = getShortUrl(code);
       } else {
         setError('Unexpected response from server.');
+        setSubmitting(false);
       }
     } catch (err) {
       setError(err.message || 'Incorrect password.');

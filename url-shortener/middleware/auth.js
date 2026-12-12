@@ -114,6 +114,19 @@ function requireRole(...allowedRoles) {
 
 const requireAdmin = requireRole('admin');
 
+function signUnlockToken(code) {
+  return jwt.sign({ unlockCode: code }, JWT_SECRET, { expiresIn: '2m' });
+}
+
+function verifyUnlockToken(token, code) {
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    return decoded && decoded.unlockCode === code;
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
   signToken,
   setAuthCookie,
@@ -121,5 +134,7 @@ module.exports = {
   authenticateUser,
   requireAuth,
   requireRole,
-  requireAdmin
+  requireAdmin,
+  signUnlockToken,
+  verifyUnlockToken
 };
