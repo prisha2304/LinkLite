@@ -83,8 +83,12 @@ async function resolveGoogleOAuthUser(profile, UserModel = User) {
       throw err;
     }
     if (!user.avatar && profile.picture) {
-      user.avatar = profile.picture;
-      await user.save();
+      const updated = await UserModel.findOneAndUpdate(
+        { _id: user._id },
+        { $set: { avatar: profile.picture } },
+        { returnDocument: 'after' }
+      );
+      return updated || user;
     }
     return user;
   }
@@ -103,12 +107,28 @@ async function resolveGoogleOAuthUser(profile, UserModel = User) {
       err.oauthReason = 'account_mismatch';
       throw err;
     }
-    user.googleId = googleSub;
+
+    // Targeted update of only googleId (and avatar if empty) to avoid validating unrelated legacy fields
+    const updates = { googleId: googleSub };
     if (!user.avatar && profile.picture) {
-      user.avatar = profile.picture;
+      updates.avatar = profile.picture;
     }
-    await user.save();
-    return user;
+
+    const updated = await UserModel.findOneAndUpdate(
+      {
+        _id: user._id,
+        $or: [{ googleId: null }, { googleId: { $exists: false } }, { googleId: googleSub }]
+      },
+      { $set: updates },
+      { returnDocument: 'after' }
+    );
+
+    if (!updated) {
+      const err = new Error('This email is already linked to a different Google account.');
+      err.oauthReason = 'account_mismatch';
+      throw err;
+    }
+    return updated;
   }
 
   // 3. Create new customer account for verified Google user

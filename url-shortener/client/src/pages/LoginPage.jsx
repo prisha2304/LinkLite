@@ -15,7 +15,8 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (user) {
-      navigate(user.role === 'admin' ? '/admin/dashboard' : '/dashboard', { replace: true });
+      const isAdmin = user.role === 'admin' || user.role === 'PLATFORM_ADMIN';
+      navigate(isAdmin ? '/admin/dashboard' : '/dashboard', { replace: true });
     }
   }, [user, navigate]);
 

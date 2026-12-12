@@ -9,7 +9,7 @@ export default function Navbar() {
   const fileInputRef = useRef(null);
   const [uploading, setUploading] = useState(false);
 
-  const isAdmin = user?.role === 'admin';
+  const isAdmin = user?.role === 'admin' || user?.role === 'PLATFORM_ADMIN';
 
   const handleSignOut = async () => {
     try {

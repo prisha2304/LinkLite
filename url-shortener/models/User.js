@@ -38,7 +38,7 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['customer', 'admin'],
+      enum: ['customer', 'admin', 'PLATFORM_ADMIN'],
       default: 'customer'
     }
   },
@@ -67,7 +67,7 @@ userSchema.methods.toSafeObject = function () {
   return {
     id: this._id.toString(),
     _id: this._id.toString(),
-    username: this.username,
+    username: this.username || (this.email ? this.email.split('@')[0] : 'User'),
     email: this.email,
     role: this.role || 'customer',
     avatar: this.avatar,

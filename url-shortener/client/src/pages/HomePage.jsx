@@ -14,9 +14,10 @@ export default function HomePage() {
   }
 
   if (user) {
+    const isAdmin = user.role === 'admin' || user.role === 'PLATFORM_ADMIN';
     return (
       <Navigate
-        to={user.role === 'admin' ? '/admin/dashboard' : '/dashboard'}
+        to={isAdmin ? '/admin/dashboard' : '/dashboard'}
         replace
       />
     );

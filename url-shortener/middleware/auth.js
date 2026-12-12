@@ -116,7 +116,7 @@ function requireRole(...allowedRoles) {
   };
 }
 
-const requireAdmin = requireRole('admin');
+const requireAdmin = requireRole('admin', 'PLATFORM_ADMIN');
 
 function signUnlockToken(code) {
   return jwt.sign({ unlockCode: code }, JWT_SECRET, { expiresIn: '2m' });

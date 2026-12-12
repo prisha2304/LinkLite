@@ -16,14 +16,17 @@ export default function ProtectedRoute({ children, requiredRole = null, redirect
     return <Navigate to={redirectTo} replace />;
   }
 
-  if (requiredRole && user.role !== requiredRole) {
-    if (requiredRole === 'admin') {
+  if (requiredRole) {
+    const isAdmin = user.role === 'admin' || user.role === 'PLATFORM_ADMIN';
+    if (requiredRole === 'admin' && !isAdmin) {
       return <Navigate to="/dashboard" replace />;
     }
-    if (user.role === 'admin') {
+    if (requiredRole === 'customer' && isAdmin) {
       return <Navigate to="/admin/dashboard" replace />;
     }
-    return <Navigate to="/" replace />;
+    if (requiredRole !== 'admin' && requiredRole !== 'customer' && user.role !== requiredRole) {
+      return <Navigate to="/" replace />;
+    }
   }
 
   return children;

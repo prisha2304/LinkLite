@@ -43,6 +43,25 @@ function createInMemoryUserModel(initialUsers = []) {
         }) || null
       );
     },
+    async findOneAndUpdate(filter, update) {
+      const target = records.find((r) => {
+        if (filter._id !== undefined && r._id !== filter._id) return false;
+        if (filter.$or) {
+          return filter.$or.some((cond) => {
+            if (cond.googleId === null) return r.googleId === null;
+            if (cond.googleId && cond.googleId.$exists === false) return r.googleId === undefined;
+            if (cond.googleId !== undefined) return r.googleId === cond.googleId;
+            return false;
+          });
+        }
+        return true;
+      });
+      if (!target) return null;
+      if (update && update.$set) {
+        Object.assign(target, update.$set);
+      }
+      return target;
+    },
     async exists(query) {
       return records.some((r) => {
         if (query.username !== undefined) return r.username === query.username;
@@ -153,6 +172,41 @@ async function runAccountLinkingUnitTests() {
   }
   assert(reverseMismatch, 'Mismatched email for existing googleId must be rejected');
   console.log('✓ Unit 4: Mismatched Google ID / email linking rejected');
+
+  // Case F: Legacy PLATFORM_ADMIN account missing username -> targeted update succeeds & preserves role/data
+  const roleEnum = User.schema.path('role').enumValues;
+  assert(roleEnum.includes('PLATFORM_ADMIN'), 'User schema role enum must include PLATFORM_ADMIN');
+
+  const legacyAdminModel = createInMemoryUserModel([
+    {
+      _id: 'legacy_platform_admin_1',
+      email: 'platform.admin@example.com',
+      passwordHash: 'admin_hash_xyz',
+      passwordSalt: 'admin_salt_xyz',
+      googleId: null,
+      avatar: '',
+      role: 'PLATFORM_ADMIN',
+      save: async () => {
+        throw new Error('save() must NOT be called for legacy OAuth linking (would fail missing username validation)');
+      }
+    }
+  ]);
+
+  const linkedAdmin = await resolveGoogleOAuthUser(
+    {
+      sub: 'google_sub_admin_999',
+      email: 'platform.admin@example.com',
+      email_verified: true,
+      picture: 'https://lh3.googleusercontent.com/admin.png'
+    },
+    legacyAdminModel
+  );
+  assert(linkedAdmin._id === 'legacy_platform_admin_1', 'Must preserve existing PLATFORM_ADMIN account ID');
+  assert(linkedAdmin.role === 'PLATFORM_ADMIN', 'Must preserve PLATFORM_ADMIN role (never downgrade)');
+  assert(linkedAdmin.googleId === 'google_sub_admin_999', 'Must link googleId');
+  assert(linkedAdmin.passwordHash === 'admin_hash_xyz', 'Must preserve passwordHash');
+  assert(linkedAdmin.passwordSalt === 'admin_salt_xyz', 'Must preserve passwordSalt');
+  console.log('✓ Unit 5: Legacy PLATFORM_ADMIN (missing username) links Google safely without downgrading role');
 }
 
 async function run() {
