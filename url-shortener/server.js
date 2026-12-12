@@ -1699,7 +1699,27 @@ app.get('/:code', async (req, res, next) => {
       }
     }
 
-    // 6. Reverse-proxy fetch with SSRF protection & compatibility detection (no silent 302 fallback)
+    // Helper to record a successful visit once (used for both masked delivery and fallback 302 redirect)
+    async function recordSuccessfulVisit() {
+      link.clicks = (link.clicks || 0) + 1;
+      if (link.isOneTime) {
+        link.isUsed = true;
+      }
+      await link.save();
+
+      const { browser, device } = parseUserAgent(req.headers['user-agent']);
+      await Click.create({
+        url: link._id,
+        code: link.code,
+        timestamp: new Date(),
+        referrer: req.headers['referer'] || req.headers['referrer'] || 'Direct / None',
+        browser,
+        device,
+        country: 'Local / Unknown'
+      });
+    }
+
+    // 6. First attempt: Reverse-proxy masking with SSRF protection
     let upstreamRes;
     let finalUrl;
     try {
@@ -1708,12 +1728,27 @@ app.get('/:code', async (req, res, next) => {
       upstreamRes = fetched.response;
       finalUrl = fetched.finalUrl;
     } catch (proxyErr) {
-      const isUnavailable = proxyErr.compatStatus === 'UNAVAILABLE';
+      // Never redirect to private/localhost SSRF targets
+      if (proxyErr.isSsrf) {
+        return renderStatusPage(
+          res,
+          403,
+          'Restricted Destination Blocked',
+          proxyErr.message
+        );
+      }
+
+      // Automatic 302 fallback for timeouts, network errors, or unreachable proxy targets
+      if (isValidUrl(link.originalUrl)) {
+        await recordSuccessfulVisit();
+        return res.redirect(302, link.originalUrl);
+      }
+
       return renderStatusPage(
         res,
         502,
-        isUnavailable ? 'Destination Temporarily Unavailable' : 'Destination Blocks Proxy Access',
-        `${isUnavailable ? COMPATIBILITY_MESSAGES.UNAVAILABLE : COMPATIBILITY_MESSAGES.BLOCKED_PROXY} (${proxyErr.message})`
+        'Destination Temporarily Unavailable',
+        `${COMPATIBILITY_MESSAGES.UNAVAILABLE} (${proxyErr.message})`
       );
     }
 
@@ -1730,6 +1765,12 @@ app.get('/:code', async (req, res, next) => {
     );
 
     if (!compat.compatible) {
+      // Automatic 302 fallback when masking is blocked (WAF/403/429/session-required/5xx)
+      if (isValidUrl(link.originalUrl)) {
+        await recordSuccessfulVisit();
+        return res.redirect(302, link.originalUrl);
+      }
+
       return renderStatusPage(
         res,
         compat.code === 'REQUIRES_SESSION' ? 401 : 502,
@@ -1738,23 +1779,8 @@ app.get('/:code', async (req, res, next) => {
       );
     }
 
-    // 7. Proxy succeeded! Record click & one-time consumption
-    link.clicks = (link.clicks || 0) + 1;
-    if (link.isOneTime) {
-      link.isUsed = true;
-    }
-    await link.save();
-
-    const { browser, device } = parseUserAgent(req.headers['user-agent']);
-    await Click.create({
-      url: link._id,
-      code: link.code,
-      timestamp: new Date(),
-      referrer: req.headers['referer'] || req.headers['referrer'] || 'Direct / None',
-      browser,
-      device,
-      country: 'Local / Unknown'
-    });
+    // 7. Proxy succeeded! Record click & one-time consumption once
+    await recordSuccessfulVisit();
 
     // 8. Return proxied response while keeping short URL in address bar
     applySafeResponseHeaders(res, upstreamRes.headers);

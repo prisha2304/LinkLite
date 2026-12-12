@@ -446,6 +446,44 @@ function buildProxyShim(finalUrl, code, baseDomain) {
       return origReplace.call(this, state, title, SHORT_PATH);
     };
   }
+
+  // 7. Client-side critical resource failure & blank-page fallback to original URL (no loop)
+  var failedStylesheets = 0;
+  var failedScripts = 0;
+  var fallbackTriggered = false;
+
+  function triggerOriginalFallback() {
+    if (fallbackTriggered) return;
+    if (!FINAL_URL || !/^https?:\\/\\//i.test(FINAL_URL)) return;
+    try {
+      if (new URL(FINAL_URL).origin === window.location.origin) return;
+    } catch (e) { return; }
+    fallbackTriggered = true;
+    window.location.replace(FINAL_URL);
+  }
+
+  window.addEventListener('error', function(e) {
+    var t = e && e.target;
+    if (!t || !t.tagName) return;
+    var tag = t.tagName.toUpperCase();
+    if (tag === 'LINK' && t.rel && t.rel.toLowerCase() === 'stylesheet') {
+      failedStylesheets++;
+    } else if (tag === 'SCRIPT') {
+      failedScripts++;
+    }
+  }, true);
+
+  window.addEventListener('DOMContentLoaded', function() {
+    setTimeout(function() {
+      var textLen = document.body && document.body.innerText ? document.body.innerText.trim().length : 0;
+      var imgCount = document.images ? document.images.length : 0;
+      var isBlank = textLen < 20 && imgCount === 0;
+      var criticalResourcesBroken = (failedStylesheets >= 2 && document.styleSheets.length === 0) || failedScripts >= 4;
+      if (isBlank || criticalResourcesBroken) {
+        triggerOriginalFallback();
+      }
+    }, 3500);
+  });
 })();
 </script>`;
 }

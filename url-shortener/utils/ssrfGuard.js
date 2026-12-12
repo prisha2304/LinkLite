@@ -90,13 +90,17 @@ async function assertSafePublicUrl(targetUrl) {
     hostname.endsWith('.local') ||
     hostname.endsWith('.internal')
   ) {
-    throw new Error('Access to localhost or internal network addresses is blocked for security.');
+    const err = new Error('Access to localhost or internal network addresses is blocked for security.');
+    err.isSsrf = true;
+    throw err;
   }
 
   // Direct IP literal check
   if (net.isIP(hostname)) {
     if (isBlockedIp(hostname)) {
-      throw new Error('Access to private or reserved IP ranges is blocked for security.');
+      const err = new Error('Access to private or reserved IP ranges is blocked for security.');
+      err.isSsrf = true;
+      throw err;
     }
     return parsed;
   }
@@ -115,7 +119,9 @@ async function assertSafePublicUrl(targetUrl) {
 
   for (const rec of records) {
     if (isBlockedIp(rec.address)) {
-      throw new Error('Destination resolves to a private or restricted IP address.');
+      const err = new Error('Destination resolves to a private or restricted IP address.');
+      err.isSsrf = true;
+      throw err;
     }
   }
 
