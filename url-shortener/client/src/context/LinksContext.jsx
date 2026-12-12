@@ -138,11 +138,23 @@ export function LinksProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    checkAuth().then((authenticatedUser) => {
+    async function initAuth() {
+      const params = new URLSearchParams(window.location.search);
+      const oauthCode = params.get('oauth_code');
+      if (oauthCode) {
+        try {
+          await api.exchangeOAuthCode(oauthCode);
+        } catch {
+          // Fall back to cookie-based checkAuth if code exchange fails
+        }
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+      const authenticatedUser = await checkAuth();
       if (authenticatedUser) {
         refreshData('');
       }
-    });
+    }
+    initAuth();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

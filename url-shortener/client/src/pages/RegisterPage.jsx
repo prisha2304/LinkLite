@@ -58,7 +58,7 @@ export default function RegisterPage() {
   const handleGoogleAuth = () => {
     setError('');
     setGoogleLoading(true);
-    window.location.href = '/api/auth/google';
+    window.location.href = api.getGoogleAuthUrl();
   };
 
   return (

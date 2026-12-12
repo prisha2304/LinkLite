@@ -1,4 +1,25 @@
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+const TOKEN_KEY = 'linklite_auth_token';
+
+export function getAuthToken() {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setAuthToken(token) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+  } catch {}
+}
+
+export function clearAuthToken() {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {}
+}
 
 const BACKEND_ORIGIN =
   import.meta.env.VITE_SHORT_BASE_URL ||
@@ -36,6 +57,10 @@ async function request(url, options = {}) {
   if (options.body && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
+  const bearerToken = getAuthToken();
+  if (bearerToken && !headers.Authorization) {
+    headers.Authorization = `Bearer ${bearerToken}`;
+  }
 
   try {
     const res = await fetch(fullUrl, {
@@ -69,11 +94,33 @@ export const api = {
   getProfile: () => request('/api/auth/profile'),
   updateProfile: (payload) =>
     request('/api/auth/profile', { method: 'PATCH', body: JSON.stringify(payload) }),
-  signIn: (payload) => request('/api/auth/signin', { method: 'POST', body: JSON.stringify(payload) }),
-  adminSignIn: (payload) =>
-    request('/api/auth/admin/signin', { method: 'POST', body: JSON.stringify(payload) }),
-  signUp: (payload) => request('/api/auth/signup', { method: 'POST', body: JSON.stringify(payload) }),
-  signOut: () => request('/api/auth/signout', { method: 'POST' }),
+  signIn: async (payload) => {
+    const data = await request('/api/auth/signin', { method: 'POST', body: JSON.stringify(payload) });
+    if (data.token) setAuthToken(data.token);
+    return data;
+  },
+  adminSignIn: async (payload) => {
+    const data = await request('/api/auth/admin/signin', { method: 'POST', body: JSON.stringify(payload) });
+    if (data.token) setAuthToken(data.token);
+    return data;
+  },
+  signUp: async (payload) => {
+    const data = await request('/api/auth/signup', { method: 'POST', body: JSON.stringify(payload) });
+    if (data.token) setAuthToken(data.token);
+    return data;
+  },
+  signOut: async () => {
+    clearAuthToken();
+    return request('/api/auth/signout', { method: 'POST' });
+  },
+  exchangeOAuthCode: async (code) => {
+    const data = await request('/api/auth/oauth-exchange', {
+      method: 'POST',
+      body: JSON.stringify({ code })
+    });
+    if (data.token) setAuthToken(data.token);
+    return data;
+  },
   changePassword: (payload) =>
     request('/api/auth/change-password', { method: 'PATCH', body: JSON.stringify(payload) }),
   signInWithGoogleDemo: (payload = {}) =>
@@ -82,9 +129,11 @@ export const api = {
   uploadAvatar: (file) => {
     const formData = new FormData();
     formData.append('avatar', file);
+    const bearerToken = getAuthToken();
     return fetch(`${API_BASE}/api/auth/avatar`, {
       method: 'POST',
       credentials: 'include',
+      headers: bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {},
       body: formData
     }).then(async (res) => {
       const data = await res.json().catch(() => ({}));

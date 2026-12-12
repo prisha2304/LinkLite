@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const User = require('../models/User');
 const {
   signToken,
@@ -14,6 +15,22 @@ const { logger } = require('../config/logger');
 const { getBaseUrl } = require('../services/urlService');
 
 const router = express.Router();
+
+// Short-lived, single-use OAuth exchange codes (60s TTL) for cross-origin frontends
+const oauthExchangeCodes = new Map();
+
+function issueOAuthExchangeCode(user) {
+  const now = Date.now();
+  for (const [k, v] of oauthExchangeCodes.entries()) {
+    if (v.expiresAt < now) oauthExchangeCodes.delete(k);
+  }
+  const code = crypto.randomBytes(24).toString('hex');
+  oauthExchangeCodes.set(code, {
+    userId: user._id.toString(),
+    expiresAt: now + 60 * 1000
+  });
+  return code;
+}
 
 // POST /api/auth/signup -> Register a new customer account
 router.post('/signup', authRateLimiter, async (req, res, next) => {
@@ -207,7 +224,51 @@ router.post('/signout', (req, res) => {
 
 // GET /api/auth/me
 router.get('/me', (req, res) => {
+  const hasCookieToken = Boolean(req.cookies && (req.cookies.jwt_token || req.cookies.token));
+  const hasBearerToken = Boolean(req.headers.authorization && req.headers.authorization.startsWith('Bearer '));
+  logger.info('Auth session check (/api/auth/me)', {
+    requestId: req.requestId,
+    authenticated: Boolean(req.user),
+    userId: req.user ? req.user.id : 'anonymous',
+    hasCookieToken,
+    hasBearerToken
+  });
   res.status(200).json({ user: req.user || null });
+});
+
+// POST /api/auth/oauth-exchange -> Exchange single-use OAuth code for JWT & user
+router.post('/oauth-exchange', authRateLimiter, async (req, res, next) => {
+  try {
+    const code = req.body.code ? String(req.body.code).trim() : '';
+    if (!/^[a-f0-9]{48}$/i.test(code) || !oauthExchangeCodes.has(code)) {
+      return res.status(400).json({ error: 'Invalid or expired OAuth exchange code.' });
+    }
+    const entry = oauthExchangeCodes.get(code);
+    oauthExchangeCodes.delete(code);
+    if (entry.expiresAt < Date.now()) {
+      return res.status(400).json({ error: 'OAuth exchange code has expired.' });
+    }
+
+    const user = await User.findById(entry.userId);
+    if (!user) {
+      return res.status(404).json({ error: 'Authenticated user not found.' });
+    }
+
+    const token = signToken(user);
+    setAuthCookie(res, token);
+
+    logger.info('OAuth exchange completed', {
+      requestId: req.requestId,
+      userId: user._id.toString()
+    });
+
+    return res.status(200).json({
+      user: user.toSafeObject(),
+      token
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // GET /api/auth/profile
@@ -304,6 +365,12 @@ router.get('/google', async (req, res) => {
   const clientId = env.GOOGLE_CLIENT_ID;
   const callbackUrl = env.GOOGLE_CALLBACK_URL || `${getBaseUrl(req)}/api/auth/google/callback`;
 
+  logger.info('Google OAuth initiated', {
+    requestId: req.requestId,
+    hasClientId: Boolean(clientId && clientId !== 'your-google-client-id.apps.googleusercontent.com'),
+    callbackUrl
+  });
+
   if (clientId && clientId !== 'your-google-client-id.apps.googleusercontent.com') {
     const scope = encodeURIComponent('openid profile email');
     const redirectUri = encodeURIComponent(callbackUrl);
@@ -324,7 +391,8 @@ router.get('/google', async (req, res) => {
     }
     const token = signToken(googleUser);
     setAuthCookie(res, token);
-    const clientRedirect = req.query.redirect || `${clientUrl}/?auth=google_success`;
+    const exchangeCode = issueOAuthExchangeCode(googleUser);
+    const clientRedirect = req.query.redirect || `${clientUrl}/?auth=google_success&oauth_code=${exchangeCode}`;
     return res.redirect(clientRedirect);
   } catch (err) {
     logger.error('Google OAuth demo error', { requestId: req.requestId, error: err.message });
@@ -336,11 +404,23 @@ router.get('/google', async (req, res) => {
 router.get('/google/callback', async (req, res) => {
   const clientUrl = env.CLIENT_URL;
   const code = req.query.code;
+  const oauthError = req.query.error;
   const clientId = env.GOOGLE_CLIENT_ID;
   const clientSecret = env.GOOGLE_CLIENT_SECRET;
   const callbackUrl = env.GOOGLE_CALLBACK_URL || `${getBaseUrl(req)}/api/auth/google/callback`;
 
-  if (!code || !clientId || !clientSecret) {
+  logger.info('Google OAuth callback reached', {
+    requestId: req.requestId,
+    hasAuthCode: Boolean(code),
+    oauthError: oauthError || null,
+    callbackUrl
+  });
+
+  if (oauthError || !code || !clientId || !clientSecret) {
+    logger.warn('Google OAuth callback missing code or returned error', {
+      requestId: req.requestId,
+      oauthError: oauthError || 'missing_code_or_credentials'
+    });
     return res.redirect(`${clientUrl}/?auth=error`);
   }
 
@@ -357,6 +437,14 @@ router.get('/google/callback', async (req, res) => {
       })
     });
     const tokenData = await tokenRes.json();
+    logger.info('Google OAuth token exchange response', {
+      requestId: req.requestId,
+      ok: tokenRes.ok,
+      status: tokenRes.status,
+      hasAccessToken: Boolean(tokenData && tokenData.access_token),
+      errorType: tokenData && tokenData.error ? tokenData.error : null
+    });
+
     if (!tokenRes.ok || !tokenData.access_token) {
       return res.redirect(`${clientUrl}/?auth=error`);
     }
@@ -365,6 +453,12 @@ router.get('/google/callback', async (req, res) => {
       headers: { Authorization: `Bearer ${tokenData.access_token}` }
     });
     const profile = await profileRes.json();
+    logger.info('Google OAuth userinfo response', {
+      requestId: req.requestId,
+      ok: profileRes.ok,
+      hasEmail: Boolean(profile && profile.email)
+    });
+
     if (!profile || !profile.email) {
       return res.redirect(`${clientUrl}/?auth=error`);
     }
@@ -400,7 +494,15 @@ router.get('/google/callback', async (req, res) => {
 
     const token = signToken(user);
     setAuthCookie(res, token);
-    return res.redirect(`${clientUrl}/?auth=google_success`);
+    const exchangeCode = issueOAuthExchangeCode(user);
+
+    logger.info('Google OAuth JWT & cookie issued', {
+      requestId: req.requestId,
+      userId: user._id.toString(),
+      crossSiteSecureCookie: Boolean(env.isProduction && env.CLIENT_URL.startsWith('https://'))
+    });
+
+    return res.redirect(`${clientUrl}/?auth=google_success&oauth_code=${exchangeCode}`);
   } catch (err) {
     logger.error('Google OAuth callback error', { requestId: req.requestId, error: err.message });
     return res.redirect(`${clientUrl}/?auth=error`);
