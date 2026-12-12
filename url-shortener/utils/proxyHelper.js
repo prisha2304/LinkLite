@@ -242,7 +242,11 @@ function analyzeUpstreamCompatibility(status, finalUrl, contentType, bodyText = 
 function rewriteAssetUrl(rawRef, baseUrl, code, baseDomain) {
   if (!rawRef) return rawRef;
 
-  const trimmed = rawRef.trim();
+  const trimmed = rawRef
+    .trim()
+    .replace(/&amp;/gi, '&')
+    .replace(/&#0*38;/gi, '&')
+    .replace(/&#x0*26;/gi, '&');
 
   if (
     !trimmed ||
