@@ -13,23 +13,47 @@ const Url = require('../models/Url');
 const env = require('../config/env');
 const { logger } = require('../config/logger');
 const { getBaseUrl } = require('../services/urlService');
+const redisService = require('../services/redisService');
 
 const router = express.Router();
 
-// Short-lived, single-use OAuth exchange codes (60s TTL) for cross-origin frontends
+// Short-lived, single-use OAuth exchange codes (60s TTL, Redis-backed with in-memory fallback)
 const oauthExchangeCodes = new Map();
 
-function issueOAuthExchangeCode(user) {
+async function issueOAuthExchangeCode(user) {
   const now = Date.now();
   for (const [k, v] of oauthExchangeCodes.entries()) {
     if (v.expiresAt < now) oauthExchangeCodes.delete(k);
   }
   const code = crypto.randomBytes(24).toString('hex');
-  oauthExchangeCodes.set(code, {
-    userId: user._id.toString(),
-    expiresAt: now + 60 * 1000
-  });
+  const userId = user._id.toString();
+  oauthExchangeCodes.set(code, { userId, expiresAt: now + 60 * 1000 });
+  await redisService.setJson(`oauth:code:${code}`, { userId }, 60);
   return code;
+}
+
+async function consumeOAuthExchangeCode(code) {
+  if (!/^[a-f0-9]{48}$/i.test(code)) return null;
+
+  // Check in-memory first
+  if (oauthExchangeCodes.has(code)) {
+    const entry = oauthExchangeCodes.get(code);
+    oauthExchangeCodes.delete(code);
+    await redisService.del(`oauth:code:${code}`);
+    if (entry.expiresAt >= Date.now()) {
+      return entry.userId;
+    }
+    return null;
+  }
+
+  // Check Redis fallback (survives worker restarts / multiple instances)
+  const redisEntry = await redisService.getJson(`oauth:code:${code}`);
+  if (redisEntry && redisEntry.userId) {
+    await redisService.del(`oauth:code:${code}`);
+    return redisEntry.userId;
+  }
+
+  return null;
 }
 
 // POST /api/auth/signup -> Register a new customer account
@@ -240,16 +264,13 @@ router.get('/me', (req, res) => {
 router.post('/oauth-exchange', authRateLimiter, async (req, res, next) => {
   try {
     const code = req.body.code ? String(req.body.code).trim() : '';
-    if (!/^[a-f0-9]{48}$/i.test(code) || !oauthExchangeCodes.has(code)) {
+    const userId = await consumeOAuthExchangeCode(code);
+    if (!userId) {
+      logger.warn('OAuth exchange rejected (invalid/expired/reused code)', { requestId: req.requestId });
       return res.status(400).json({ error: 'Invalid or expired OAuth exchange code.' });
     }
-    const entry = oauthExchangeCodes.get(code);
-    oauthExchangeCodes.delete(code);
-    if (entry.expiresAt < Date.now()) {
-      return res.status(400).json({ error: 'OAuth exchange code has expired.' });
-    }
 
-    const user = await User.findById(entry.userId);
+    const user = await User.findById(userId);
     if (!user) {
       return res.status(404).json({ error: 'Authenticated user not found.' });
     }
@@ -391,7 +412,7 @@ router.get('/google', async (req, res) => {
     }
     const token = signToken(googleUser);
     setAuthCookie(res, token);
-    const exchangeCode = issueOAuthExchangeCode(googleUser);
+    const exchangeCode = await issueOAuthExchangeCode(googleUser);
     const clientRedirect = req.query.redirect || `${clientUrl}/?auth=google_success&oauth_code=${exchangeCode}`;
     return res.redirect(clientRedirect);
   } catch (err) {
@@ -494,7 +515,7 @@ router.get('/google/callback', async (req, res) => {
 
     const token = signToken(user);
     setAuthCookie(res, token);
-    const exchangeCode = issueOAuthExchangeCode(user);
+    const exchangeCode = await issueOAuthExchangeCode(user);
 
     logger.info('Google OAuth JWT & cookie issued', {
       requestId: req.requestId,

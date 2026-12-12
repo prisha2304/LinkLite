@@ -51,7 +51,7 @@ export function getAvatarUrl(avatar) {
 async function request(url, options = {}) {
   const fullUrl = url.startsWith('http') ? url : `${API_BASE}${url}`;
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
 
   const headers = { ...(options.headers || {}) };
   if (options.body && !headers['Content-Type']) {

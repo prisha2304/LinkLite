@@ -1,4 +1,3 @@
-import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { LinksProvider } from './context/LinksContext';
 import Navbar from './components/Navbar';
@@ -21,13 +20,6 @@ import UnlockPage from './pages/UnlockPage';
 import ProfilePage from './pages/ProfilePage';
 
 export default function App() {
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.has('auth')) {
-      window.history.replaceState({}, document.title, window.location.pathname);
-    }
-  }, []);
-
   return (
     <LinksProvider>
       <BrowserRouter>

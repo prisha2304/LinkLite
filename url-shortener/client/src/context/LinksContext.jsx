@@ -3,6 +3,19 @@ import { api } from '../services/api';
 
 export const LinksContext = createContext(null);
 
+// Deduplicate OAuth code exchange across React StrictMode double-mounts
+const inFlightOAuthExchanges = new Map();
+
+function runSingleOAuthExchange(oauthCode) {
+  if (!inFlightOAuthExchanges.has(oauthCode)) {
+    const p = api.exchangeOAuthCode(oauthCode).finally(() => {
+      setTimeout(() => inFlightOAuthExchanges.delete(oauthCode), 5000);
+    });
+    inFlightOAuthExchanges.set(oauthCode, p);
+  }
+  return inFlightOAuthExchanges.get(oauthCode);
+}
+
 export function getLinkStatus(link) {
   if (!link.isActive) return 'disabled';
   if (link.expiryDate && new Date(link.expiryDate) < new Date()) return 'expired';
@@ -138,23 +151,33 @@ export function LinksProvider({ children }) {
   }, []);
 
   useEffect(() => {
+    let active = true;
     async function initAuth() {
       const params = new URLSearchParams(window.location.search);
       const oauthCode = params.get('oauth_code');
+      const hasAuthParam = params.has('auth');
+
       if (oauthCode) {
         try {
-          await api.exchangeOAuthCode(oauthCode);
+          await runSingleOAuthExchange(oauthCode);
         } catch {
           // Fall back to cookie-based checkAuth if code exchange fails
         }
+      }
+
+      if (oauthCode || hasAuthParam) {
         window.history.replaceState({}, document.title, window.location.pathname);
       }
+
       const authenticatedUser = await checkAuth();
-      if (authenticatedUser) {
+      if (active && authenticatedUser) {
         refreshData('');
       }
     }
     initAuth();
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
