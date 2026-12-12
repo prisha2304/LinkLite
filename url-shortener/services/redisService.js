@@ -196,16 +196,21 @@ class RedisService {
     let truncated = false;
 
     try {
-      for await (const key of this.client.scanIterator({ MATCH: 'url:code:*', COUNT: 50 })) {
-        if (keys.length >= maxKeys) {
-          truncated = true;
-          break;
+      for await (const batch of this.client.scanIterator({ MATCH: 'url:code:*', COUNT: 50 })) {
+        const keyList = Array.isArray(batch) ? batch : [batch];
+        for (const key of keyList) {
+          if (typeof key !== 'string' || !key.startsWith('url:code:')) continue;
+          if (keys.length >= maxKeys) {
+            truncated = true;
+            break;
+          }
+          const [type, ttlSeconds] = await Promise.all([
+            this.client.type(key),
+            this.client.ttl(key)
+          ]);
+          keys.push({ key, type, ttlSeconds });
         }
-        const [type, ttlSeconds] = await Promise.all([
-          this.client.type(key),
-          this.client.ttl(key)
-        ]);
-        keys.push({ key, type, ttlSeconds });
+        if (truncated) break;
       }
       return { available: true, keys, count: keys.length, truncated };
     } catch (err) {

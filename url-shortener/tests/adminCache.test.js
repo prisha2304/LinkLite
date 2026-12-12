@@ -31,11 +31,18 @@ async function runUnitTest() {
   redisService.client = {
     async *scanIterator(opts) {
       assert(opts.MATCH === 'url:code:*', 'SCAN must only match url:code:*');
-      yield 'url:code:abc123';
-      yield 'url:code:gfg';
+      // redis v6 scanIterator yields arrays of keys per SCAN cursor
+      yield ['url:code:abc123', 'url:code:gfg'];
+      yield [];
     },
-    type: async () => 'string',
-    ttl: async (k) => (k === 'url:code:abc123' ? 250 : 120),
+    type: async (k) => {
+      if (typeof k !== 'string') throw new TypeError("arguments[1] must be of type 'string | Buffer', got object instead");
+      return 'string';
+    },
+    ttl: async (k) => {
+      if (typeof k !== 'string') throw new TypeError("arguments[1] must be of type 'string | Buffer', got object instead");
+      return k === 'url:code:abc123' ? 250 : 120;
+    },
     get: async () => { getCalled = true; return null; },
     del: async () => { delCalled = true; },
     set: async () => { setCalled = true; },
