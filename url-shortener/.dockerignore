@@ -1,0 +1,14 @@
+node_modules
+npm-debug.log*
+.env
+.env.*
+!.env.example
+.git
+.github
+client
+logs
+uploads
+*.log
+Dockerfile*
+docker-compose*.yml
+render.yaml

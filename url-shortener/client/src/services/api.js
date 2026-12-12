@@ -1,9 +1,11 @@
-const BACKEND_ORIGIN = import.meta.env.DEV
-  ? 'http://localhost:3000'
-  : window.location.origin;
+const BACKEND_ORIGIN =
+  import.meta.env.VITE_SHORT_BASE_URL ||
+  (import.meta.env.DEV
+    ? (import.meta.env.VITE_BACKEND_ORIGIN || 'http://localhost:3000')
+    : window.location.origin);
 
 export function getShortUrl(code) {
-  return `${BACKEND_ORIGIN}/${code}`;
+  return `${BACKEND_ORIGIN.replace(/\/+$/, '')}/${code}`;
 }
 
 /**

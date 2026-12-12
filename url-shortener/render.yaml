@@ -1,0 +1,43 @@
+services:
+  - type: web
+    name: linklite-backend
+    runtime: node
+    plan: free
+    rootDir: .
+    buildCommand: npm ci
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3000
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: linklite-redis
+          property: connectionString
+      - key: CLIENT_URL
+        sync: false
+      - key: API_BASE_URL
+        sync: false
+
+  - type: web
+    name: linklite-frontend
+    runtime: static
+    rootDir: client
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+
+  - type: redis
+    name: linklite-redis
+    plan: free
+    ipAllowList: []

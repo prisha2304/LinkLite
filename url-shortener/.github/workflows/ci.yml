@@ -1,0 +1,62 @@
+name: LinkLite CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  backend-and-frontend-ci:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install backend dependencies
+        working-directory: .
+        run: npm ci
+
+      - name: Install frontend dependencies
+        working-directory: ./client
+        run: npm ci
+
+      - name: Run backend syntax checks
+        working-directory: .
+        run: |
+          node -c server.js
+          node -c seedAdmin.js
+          node -c config/db.js config/env.js config/logger.js config/serviceRegistry.js
+          node -c middleware/auth.js middleware/upload.js middleware/requestContext.js middleware/rateLimiter.js
+          node -c services/redisService.js services/urlService.js services/analyticsService.js services/adminService.js
+          node -c routes/gateway.js routes/authRoutes.js routes/urlRoutes.js routes/analyticsRoutes.js routes/adminRoutes.js routes/proxyRoutes.js
+          node -c utils/ssrfGuard.js utils/proxyHelper.js
+
+      - name: Run automated backend unit & security checks
+        working-directory: .
+        env:
+          NODE_ENV: test
+          MONGODB_URI: mongodb://127.0.0.1:27017/linklite_ci_dummy
+          JWT_SECRET: ci-test-secret-key-not-for-production
+        run: |
+          node -e "
+            const env = require('./config/env');
+            env.validateEnv();
+            const { signToken } = require('./middleware/auth');
+            const token = signToken({ id: '123', username: 'ci', email: 'ci@example.com', role: 'customer' });
+            if (!token) throw new Error('JWT signing failed');
+            const { rewriteHtml } = require('./utils/proxyHelper');
+            const html = rewriteHtml('<html><head></head><body><img src=\"/a.png\"></body></html>', 'https://example.com', 'abc');
+            if (!html.includes('/_proxy/abc')) throw new Error('Proxy rewrite failed');
+            console.log('Backend CI unit checks passed');
+          "
+
+      - name: Build React frontend
+        working-directory: ./client
+        run: npm run build

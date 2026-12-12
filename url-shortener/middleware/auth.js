@@ -1,8 +1,15 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const env = require('../config/env');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'linklite-super-secret-jwt-key-2026';
+const JWT_SECRET = env.JWT_SECRET;
 const JWT_EXPIRES_IN = '7d';
+
+function getCookieFlags(maxAgeSeconds) {
+  const useCrossSiteSecure = env.isProduction && env.CLIENT_URL.startsWith('https://');
+  const sameSite = useCrossSiteSecure ? 'SameSite=None; Secure' : 'SameSite=Lax';
+  return `HttpOnly; Path=/; ${sameSite}; Max-Age=${maxAgeSeconds}`;
+}
 
 /**
  * Sign a JWT token for a user
@@ -21,17 +28,14 @@ function signToken(user) {
  * Helper to set standard HttpOnly JWT cookie
  */
 function setAuthCookie(res, token) {
-  res.setHeader(
-    'Set-Cookie',
-    `jwt_token=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${7 * 24 * 60 * 60}`
-  );
+  res.setHeader('Set-Cookie', `jwt_token=${token}; ${getCookieFlags(7 * 24 * 60 * 60)}`);
 }
 
 /**
  * Helper to clear JWT cookie on signout
  */
 function clearAuthCookie(res) {
-  res.setHeader('Set-Cookie', 'jwt_token=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
+  res.setHeader('Set-Cookie', `jwt_token=; ${getCookieFlags(0)}`);
 }
 
 /**
