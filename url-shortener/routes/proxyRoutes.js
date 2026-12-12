@@ -32,7 +32,7 @@ function parseUserAgent(ua = '') {
 }
 
 function renderStatusPage(res, statusCode, title, message) {
-  res.status(statusCode).send(`
+  return res.status(statusCode).send(`
     <!DOCTYPE html>
     <html lang="en">
       <head>
@@ -59,19 +59,42 @@ function renderStatusPage(res, statusCode, title, message) {
   `);
 }
 
-// Scoped reverse-proxy for relative/same-site assets, HTML navigation & API calls
+// Detect CSS even when the upstream server incorrectly labels it as JavaScript.
+function isCssAsset(req, finalUrl, contentType) {
+  const parsedUrl = new URL(finalUrl);
+  const accept = String(req.headers.accept || '').toLowerCase();
+
+  return (
+    contentType.includes('text/css') ||
+    accept.includes('text/css') ||
+    parsedUrl.pathname.toLowerCase().endsWith('.css') ||
+    parsedUrl.searchParams.get('only') === 'styles'
+  );
+}
+
+// Scoped reverse-proxy for assets, HTML navigation and API calls
 router.all('/_proxy/:code', async (req, res) => {
   try {
     const code = req.params.code;
     const targetUrl = req.query.url ? String(req.query.url) : '';
-    if (!targetUrl) return res.status(400).send('Missing target asset URL.');
+
+    if (!targetUrl) {
+      return res.status(400).send('Missing target asset URL.');
+    }
 
     const { link } = await urlService.getUrlByCode(code);
-    if (!link || !link.isActive) return res.status(403).send('Short link is inactive or does not exist.');
-    if (link.expiryDate && new Date(link.expiryDate) < new Date()) return res.status(410).send('Short link has expired.');
+
+    if (!link || !link.isActive) {
+      return res.status(403).send('Short link is inactive or does not exist.');
+    }
+
+    if (link.expiryDate && new Date(link.expiryDate) < new Date()) {
+      return res.status(410).send('Short link has expired.');
+    }
 
     let parsedTarget;
     let parsedOrigin;
+
     try {
       parsedTarget = new URL(targetUrl);
       parsedOrigin = new URL(link.originalUrl);
@@ -80,7 +103,6 @@ router.all('/_proxy/:code', async (req, res) => {
     }
 
     const baseDomain = getBaseDomain(parsedOrigin.hostname);
-
     const targetHost = parsedTarget.hostname.toLowerCase();
     const sourceHost = parsedOrigin.hostname.toLowerCase();
 
@@ -115,33 +137,53 @@ router.all('/_proxy/:code', async (req, res) => {
     }
 
     const upstreamCookie = extractUpstreamCookies(req.cookies, code);
+
     const reqBody =
-      req.method !== 'GET' && req.method !== 'HEAD' && req.body && Object.keys(req.body).length > 0
+      req.method !== 'GET' &&
+        req.method !== 'HEAD' &&
+        req.body &&
+        Object.keys(req.body).length > 0
         ? JSON.stringify(req.body)
         : undefined;
 
-    const { response: upstreamRes, finalUrl } = await fetchWithSsrfGuard(targetUrl, req.headers, {
-      method: req.method,
-      body: reqBody,
-      upstreamCookie
-    });
+    const { response: upstreamRes, finalUrl } =
+      await fetchWithSsrfGuard(targetUrl, req.headers, {
+        method: req.method,
+        body: reqBody,
+        upstreamCookie
+      });
 
     applySafeResponseHeaders(res, upstreamRes.headers);
     forwardScopedCookies(res, upstreamRes.headers, code);
 
-    const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
-    if (contentType.includes('text/html')) {
-      const htmlText = await upstreamRes.text();
-      return res.status(upstreamRes.status).send(rewriteHtml(htmlText, finalUrl, code));
-    }
-    if (contentType.includes('text/css')) {
+    const contentType =
+      (upstreamRes.headers.get('content-type') || '').toLowerCase();
+
+    if (isCssAsset(req, finalUrl, contentType)) {
       const cssText = await upstreamRes.text();
       const finalBaseDomain = getBaseDomain(new URL(finalUrl).hostname);
-      return res.status(upstreamRes.status).send(rewriteCss(cssText, finalUrl, code, finalBaseDomain));
+
+      res.setHeader('Content-Type', 'text/css; charset=utf-8');
+
+      return res.status(upstreamRes.status).send(
+        rewriteCss(cssText, finalUrl, code, finalBaseDomain)
+      );
+    }
+
+    if (contentType.includes('text/html')) {
+      const htmlText = await upstreamRes.text();
+
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+
+      return res.status(upstreamRes.status).send(
+        rewriteHtml(htmlText, finalUrl, code)
+      );
     }
 
     const buffer = Buffer.from(await upstreamRes.arrayBuffer());
+
     return res.status(upstreamRes.status).send(buffer);
+
   } catch (err) {
     return res.status(502).send(`Asset proxy error: ${err.message}`);
   }
@@ -151,34 +193,47 @@ router.all('/_proxy/:code', async (req, res) => {
 router.get('/:code', async (req, res, next) => {
   try {
     const code = req.params.code;
+
     if (urlService.RESERVED_SLUGS.includes(code.toLowerCase())) {
       return next();
     }
 
-    // Cache-Aside lookup (Redis first -> MongoDB on miss)
     const { link } = await urlService.getUrlByCode(code);
 
     if (!link) {
-      return renderStatusPage(res, 404, '404 - Link Not Found', 'The short link you requested does not exist or has been deleted.');
+      return renderStatusPage(res, 404, '404 - Link Not Found',
+        'The short link you requested does not exist or has been deleted.');
     }
+
     if (!link.isActive) {
-      return renderStatusPage(res, 403, 'Link Disabled', 'This short link has been disabled by its owner and is currently inactive.');
+      return renderStatusPage(res, 403, 'Link Disabled',
+        'This short link has been disabled by its owner and is currently inactive.');
     }
+
     if (link.expiryDate && new Date(link.expiryDate) < new Date()) {
-      return renderStatusPage(res, 410, 'Link Expired', `This link expired on ${new Date(link.expiryDate).toLocaleDateString()} and can no longer be accessed.`);
+      return renderStatusPage(res, 410, 'Link Expired',
+        `This link expired on ${new Date(link.expiryDate).toLocaleDateString()} and can no longer be accessed.`);
     }
+
     if (link.maxClicks && link.clicks >= link.maxClicks) {
-      return renderStatusPage(res, 410, 'Click Limit Reached', `This link was configured with a maximum limit of ${link.maxClicks} click(s), which has now been exhausted.`);
+      return renderStatusPage(res, 410, 'Click Limit Reached',
+        `This link was configured with a maximum limit of ${link.maxClicks} click(s), which has now been exhausted.`);
     }
+
     if (link.isOneTime && link.isUsed) {
-      return renderStatusPage(res, 410, 'One-Time Link Used', 'This is a one-time use link that has already been accessed and is now expired.');
+      return renderStatusPage(res, 410, 'One-Time Link Used',
+        'This is a one-time use link that has already been accessed and is now expired.');
     }
 
     if (link.isPasswordProtected) {
       const queryPassword = req.query.pwd;
       const unlockCookie = req.cookies ? req.cookies[`ll_unlock_${code}`] : null;
-      const hasValidQuery = queryPassword && urlService.verifyPassword(queryPassword, link.passwordHash, link.passwordSalt);
-      const hasValidCookie = unlockCookie && verifyUnlockToken(unlockCookie, code);
+
+      const hasValidQuery = queryPassword &&
+        urlService.verifyPassword(queryPassword, link.passwordHash, link.passwordSalt);
+
+      const hasValidCookie = unlockCookie &&
+        verifyUnlockToken(unlockCookie, code);
 
       if (hasValidCookie) {
         res.setHeader(
@@ -224,16 +279,20 @@ router.get('/:code', async (req, res, next) => {
                   const pwd = document.getElementById('pwd').value;
                   const errBox = document.getElementById('err-box');
                   const btn = document.getElementById('submit-btn');
+
                   btn.disabled = true;
                   btn.textContent = 'Verifying...';
                   errBox.style.display = 'none';
+
                   try {
                     const res = await fetch('/api/urls/${encodeURIComponent(code)}/verify-password', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ password: pwd })
                     });
+
                     const data = await res.json();
+
                     if (!res.ok) {
                       errBox.textContent = data.error || 'Incorrect password.';
                       errBox.style.display = 'block';
@@ -241,6 +300,7 @@ router.get('/:code', async (req, res, next) => {
                       btn.textContent = 'Unlock & Visit';
                       return;
                     }
+
                     window.location.reload();
                   } catch {
                     errBox.textContent = 'Network error while verifying password.';
@@ -257,6 +317,7 @@ router.get('/:code', async (req, res, next) => {
     }
 
     const { browser, device } = parseUserAgent(req.headers['user-agent']);
+
     const reqInfo = {
       referrer: req.headers['referer'] || req.headers['referrer'] || 'Direct / None',
       browser,
@@ -266,19 +327,29 @@ router.get('/:code', async (req, res, next) => {
     // Attempt 1: Reverse-proxy masking
     let upstreamRes;
     let finalUrl;
+
     try {
       const upstreamCookie = extractUpstreamCookies(req.cookies, link.code);
-      const fetched = await fetchWithSsrfGuard(link.originalUrl, req.headers, { upstreamCookie });
+
+      const fetched = await fetchWithSsrfGuard(
+        link.originalUrl,
+        req.headers,
+        { upstreamCookie }
+      );
+
       upstreamRes = fetched.response;
       finalUrl = fetched.finalUrl;
+
     } catch (proxyErr) {
       if (proxyErr.isSsrf) {
         return renderStatusPage(res, 403, 'Restricted Destination Blocked', proxyErr.message);
       }
+
       if (urlService.isValidUrl(link.originalUrl)) {
         await urlService.recordVisit(link, reqInfo);
         return res.redirect(302, link.originalUrl);
       }
+
       return renderStatusPage(
         res,
         502,
@@ -287,18 +358,27 @@ router.get('/:code', async (req, res, next) => {
       );
     }
 
-    const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
-    const textBody = contentType.includes('text/html') || contentType.includes('text/css')
-      ? await upstreamRes.text()
-      : null;
+    const contentType =
+      (upstreamRes.headers.get('content-type') || '').toLowerCase();
 
-    const compat = analyzeUpstreamCompatibility(upstreamRes.status, finalUrl, contentType, textBody || '');
+    const textBody =
+      contentType.includes('text/html') || contentType.includes('text/css')
+        ? await upstreamRes.text()
+        : null;
+
+    const compat = analyzeUpstreamCompatibility(
+      upstreamRes.status,
+      finalUrl,
+      contentType,
+      textBody || ''
+    );
 
     if (!compat.compatible) {
       if (urlService.isValidUrl(link.originalUrl)) {
         await urlService.recordVisit(link, reqInfo);
         return res.redirect(302, link.originalUrl);
       }
+
       return renderStatusPage(
         res,
         compat.code === 'REQUIRES_SESSION' ? 401 : 502,
@@ -313,15 +393,27 @@ router.get('/:code', async (req, res, next) => {
     forwardScopedCookies(res, upstreamRes.headers, link.code);
 
     if (contentType.includes('text/html')) {
-      return res.status(upstreamRes.status).send(rewriteHtml(textBody, finalUrl, link.code));
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+
+      return res.status(upstreamRes.status).send(
+        rewriteHtml(textBody, finalUrl, link.code)
+      );
     }
+
     if (contentType.includes('text/css')) {
       const finalBaseDomain = getBaseDomain(new URL(finalUrl).hostname);
-      return res.status(upstreamRes.status).send(rewriteCss(textBody, finalUrl, link.code, finalBaseDomain));
+
+      res.setHeader('Content-Type', 'text/css; charset=utf-8');
+
+      return res.status(upstreamRes.status).send(
+        rewriteCss(textBody, finalUrl, link.code, finalBaseDomain)
+      );
     }
 
     const buffer = Buffer.from(await upstreamRes.arrayBuffer());
+
     return res.status(upstreamRes.status).send(buffer);
+
   } catch (err) {
     next(err);
   }
@@ -342,6 +434,7 @@ router.use(async (req, res, next) => {
     if (!referer) return next();
 
     let refUrl;
+
     try {
       refUrl = new URL(referer);
     } catch {
@@ -349,12 +442,18 @@ router.use(async (req, res, next) => {
     }
 
     let code = null;
+
     const proxyMatch = refUrl.pathname.match(/^\/_proxy\/([^/]+)/);
+
     if (proxyMatch) {
       code = decodeURIComponent(proxyMatch[1]);
     } else {
       const segs = refUrl.pathname.split('/').filter(Boolean);
-      if (segs.length === 1 && !urlService.RESERVED_SLUGS.includes(segs[0].toLowerCase())) {
+
+      if (
+        segs.length === 1 &&
+        !urlService.RESERVED_SLUGS.includes(segs[0].toLowerCase())
+      ) {
         code = decodeURIComponent(segs[0]);
       }
     }
@@ -362,28 +461,47 @@ router.use(async (req, res, next) => {
     if (!code) return next();
 
     const { link } = await urlService.getUrlByCode(code);
-    if (!link || !link.isActive) return next();
-    if (link.expiryDate && new Date(link.expiryDate) < new Date()) return next();
 
-    const targetUrl = new URL(req.originalUrl, new URL(link.originalUrl).origin).href;
+    if (!link || !link.isActive) return next();
+
+    if (link.expiryDate && new Date(link.expiryDate) < new Date()) {
+      return next();
+    }
+
+    const targetUrl = new URL(
+      req.originalUrl,
+      new URL(link.originalUrl).origin
+    ).href;
+
     const upstreamCookie = extractUpstreamCookies(req.cookies, code);
-    const { response: upstreamRes, finalUrl } = await fetchWithSsrfGuard(targetUrl, req.headers, {
-      method: req.method,
-      upstreamCookie
-    });
+
+    const { response: upstreamRes, finalUrl } =
+      await fetchWithSsrfGuard(targetUrl, req.headers, {
+        method: req.method,
+        upstreamCookie
+      });
 
     applySafeResponseHeaders(res, upstreamRes.headers);
     forwardScopedCookies(res, upstreamRes.headers, code);
 
-    const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
-    if (contentType.includes('text/css')) {
+    const contentType =
+      (upstreamRes.headers.get('content-type') || '').toLowerCase();
+
+    if (isCssAsset(req, finalUrl, contentType)) {
       const cssText = await upstreamRes.text();
       const finalBaseDomain = getBaseDomain(new URL(finalUrl).hostname);
-      return res.status(upstreamRes.status).send(rewriteCss(cssText, finalUrl, code, finalBaseDomain));
+
+      res.setHeader('Content-Type', 'text/css; charset=utf-8');
+
+      return res.status(upstreamRes.status).send(
+        rewriteCss(cssText, finalUrl, code, finalBaseDomain)
+      );
     }
 
     const buffer = Buffer.from(await upstreamRes.arrayBuffer());
+
     return res.status(upstreamRes.status).send(buffer);
+
   } catch {
     return next();
   }
