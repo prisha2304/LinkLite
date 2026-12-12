@@ -21,9 +21,14 @@ const STRIPPED_RESPONSE_HEADERS = new Set([
   'cross-origin-resource-policy'
 ]);
 
-/**
- * Extracts registrable-like base domain (strips leading www.) for same-site asset scoping.
- */
+const COMPATIBILITY_MESSAGES = {
+  OK: 'Website loaded successfully.',
+  PARTIAL: 'Some resources could not load.',
+  REQUIRES_SESSION: 'Destination requires an existing session.',
+  BLOCKED_PROXY: 'Destination blocks proxy access.',
+  UNAVAILABLE: 'Destination is temporarily unavailable.'
+};
+
 function getBaseDomain(hostname) {
   return String(hostname || '').replace(/^www\./i, '').toLowerCase();
 }
@@ -33,10 +38,6 @@ function isSameSiteDomain(targetHostname, baseDomain) {
   return h === baseDomain || h.endsWith(`.${baseDomain}`);
 }
 
-/**
- * Extracts only the LinkLite-namespaced destination cookies for a given short code,
- * ensuring LinkLite's own jwt_token and unlock cookies are NEVER forwarded upstream.
- */
 function extractUpstreamCookies(reqCookies, code) {
   if (!reqCookies) return '';
   const prefix = `ll_px_${encodeURIComponent(code)}_`;
@@ -50,10 +51,6 @@ function extractUpstreamCookies(reqCookies, code) {
   return pairs.join('; ');
 }
 
-/**
- * Rewrites upstream Set-Cookie headers into scoped LinkLite cookies so destination
- * session behavior works without exposing LinkLite's auth cookies.
- */
 function forwardScopedCookies(res, upstreamHeaders, code) {
   const getSetCookie = typeof upstreamHeaders.getSetCookie === 'function'
     ? upstreamHeaders.getSetCookie.bind(upstreamHeaders)
@@ -90,9 +87,6 @@ function forwardScopedCookies(res, upstreamHeaders, code) {
   }
 }
 
-/**
- * Fetches a URL while manually following redirects and enforcing SSRF checks on every hop.
- */
 async function fetchWithSsrfGuard(initialUrl, reqHeaders = {}, options = {}) {
   let currentUrl = initialUrl;
   const method = (options.method || 'GET').toUpperCase();
@@ -134,14 +128,17 @@ async function fetchWithSsrfGuard(initialUrl, reqHeaders = {}, options = {}) {
       });
     } catch (err) {
       if (err.name === 'AbortError') {
-        throw new Error('The destination server timed out before responding.');
+        const timeoutErr = new Error('The destination server timed out before responding.');
+        timeoutErr.compatStatus = 'UNAVAILABLE';
+        throw timeoutErr;
       }
-      throw new Error(`Unable to reach destination server: ${err.message}`);
+      const netErr = new Error(`Unable to reach destination server: ${err.message}`);
+      netErr.compatStatus = 'UNAVAILABLE';
+      throw netErr;
     } finally {
       clearTimeout(timer);
     }
 
-    // Handle 3xx redirects safely on the server so the browser address bar never changes
     if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
       const location = upstreamRes.headers.get('location');
       if (!location) {
@@ -154,13 +151,94 @@ async function fetchWithSsrfGuard(initialUrl, reqHeaders = {}, options = {}) {
     return { response: upstreamRes, finalUrl: currentUrl };
   }
 
-  throw new Error('Too many redirects from destination server.');
+  const redirErr = new Error('Too many redirects from destination server.');
+  redirErr.compatStatus = 'UNAVAILABLE';
+  throw redirErr;
 }
 
 /**
- * Resolves a relative or same-site URL against baseUrl and routes same-site
- * assets through /_proxy/:code?url=... so CSS, JS, fonts, and images load cleanly.
+ * Intelligent compatibility analyzer for upstream HTTP responses & HTML bodies.
  */
+function analyzeUpstreamCompatibility(status, finalUrl, contentType, bodyText = '') {
+  if (status === 401 || status === 407) {
+    return {
+      compatible: false,
+      code: 'REQUIRES_SESSION',
+      title: 'Session Required',
+      message: COMPATIBILITY_MESSAGES.REQUIRES_SESSION,
+      detail: `The destination responded with HTTP ${status} and requires user authentication or an active session.`
+    };
+  }
+
+  if (status === 403 || status === 429) {
+    return {
+      compatible: false,
+      code: 'BLOCKED_PROXY',
+      title: 'Destination Blocks Proxy Access',
+      message: COMPATIBILITY_MESSAGES.BLOCKED_PROXY,
+      detail: `The destination website returned HTTP ${status} (anti-bot / WAF protection) and cannot be displayed through LinkLite URL masking.`
+    };
+  }
+
+  if (status >= 500) {
+    return {
+      compatible: false,
+      code: 'UNAVAILABLE',
+      title: 'Destination Temporarily Unavailable',
+      message: COMPATIBILITY_MESSAGES.UNAVAILABLE,
+      detail: `The destination server returned HTTP ${status}. Please try again later.`
+    };
+  }
+
+  if (status >= 400) {
+    return {
+      compatible: false,
+      code: 'UNAVAILABLE',
+      title: 'Destination Error',
+      message: COMPATIBILITY_MESSAGES.UNAVAILABLE,
+      detail: `The destination website returned HTTP ${status}.`
+    };
+  }
+
+  if (contentType.includes('text/html') && bodyText) {
+    // Detect Cloudflare / WAF JS challenge pages returning 200 or 403
+    if (
+      /<title>\s*(Just a moment\.\.\.|Attention Required!\s*\|\s*Cloudflare|Access Denied)\s*<\/title>/i.test(bodyText) ||
+      /id=["']cf-challenge-running["']|cf-browser-verification/i.test(bodyText)
+    ) {
+      return {
+        compatible: false,
+        code: 'BLOCKED_PROXY',
+        title: 'Destination Blocks Proxy Access',
+        message: COMPATIBILITY_MESSAGES.BLOCKED_PROXY,
+        detail: 'The destination website is protected by an anti-bot challenge that blocks reverse-proxy access.'
+      };
+    }
+
+    // Detect session-recovery / auth-gate pages that render blank without an existing session
+    const lowerUrl = String(finalUrl || '').toLowerCase();
+    const isSessionPath = /\/session-recovery\b|\/auth\/login\b|\/sso\//i.test(lowerUrl);
+    const hasSessionTitle = /<title[^>]*>[^<]*(Restore Your Session|Session Expired)[^<]*<\/title>/i.test(bodyText);
+    if (isSessionPath || hasSessionTitle) {
+      return {
+        compatible: false,
+        code: 'REQUIRES_SESSION',
+        title: 'Existing Session Required',
+        message: COMPATIBILITY_MESSAGES.REQUIRES_SESSION,
+        detail: 'This destination is a session-recovery or login-gated page that requires an existing session on the origin website.'
+      };
+    }
+  }
+
+  return {
+    compatible: true,
+    code: 'OK',
+    title: 'Compatible',
+    message: COMPATIBILITY_MESSAGES.OK,
+    detail: 'Destination responded cleanly and can be displayed via LinkLite URL masking.'
+  };
+}
+
 function rewriteAssetUrl(rawRef, baseUrl, code, baseDomain) {
   if (!rawRef) return rawRef;
   const trimmed = rawRef.trim();
@@ -191,9 +269,6 @@ function rewriteAssetUrl(rawRef, baseUrl, code, baseDomain) {
   }
 }
 
-/**
- * Rewrites srcset="url1 1x, url2 2x" values safely.
- */
 function rewriteSrcset(srcsetVal, baseUrl, code, baseDomain) {
   return srcsetVal
     .split(',')
@@ -206,9 +281,6 @@ function rewriteSrcset(srcsetVal, baseUrl, code, baseDomain) {
     .join(', ');
 }
 
-/**
- * Rewrites CSS url(...) and @import references so relative or same-site fonts/images resolve via proxy.
- */
 function rewriteCss(cssText, baseUrl, code, baseDomain) {
   let out = cssText.replace(/url\(\s*(['"]?)([^)'"\s]+)\1\s*\)/gi, (match, quote, ref) => {
     const rewritten = rewriteAssetUrl(ref, baseUrl, code, baseDomain);
@@ -223,12 +295,6 @@ function rewriteCss(cssText, baseUrl, code, baseDomain) {
   return out;
 }
 
-/**
- * Builds a lightweight client-side shim injected at the start of <head> that:
- * 1. Routes dynamic fetch() and XMLHttpRequest calls for same-site URLs through /_proxy/:code
- * 2. Routes dynamically created <script>, <link>, <img> elements through /_proxy/:code
- * 3. Preserves the shortened URL in the browser address bar when SPAs call history.pushState/replaceState
- */
 function buildProxyShim(finalUrl, code, baseDomain) {
   const parsed = new URL(finalUrl);
   const safeCode = JSON.stringify(code);
@@ -254,7 +320,8 @@ function buildProxyShim(finalUrl, code, baseDomain) {
     if (!input || typeof input !== 'string') return input;
     var trimmed = input.trim();
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('data:') || trimmed.startsWith('blob:') ||
-        trimmed.startsWith('javascript:') || trimmed.indexOf('/_proxy/') !== -1) {
+        trimmed.startsWith('javascript:') || trimmed.startsWith('mailto:') || trimmed.startsWith('tel:') ||
+        trimmed.indexOf('/_proxy/') !== -1) {
       return input;
     }
     try {
@@ -316,13 +383,13 @@ function buildProxyShim(finalUrl, code, baseDomain) {
   hookProp(window.HTMLLinkElement, 'href');
   hookProp(window.HTMLImageElement, 'src');
 
-  // 3b. Intercept setAttribute for src/href/poster/data-src
+  // 3b. Intercept setAttribute for src/href/poster/data-src/action
   var origSetAttr = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function(name, value) {
     try {
       if (typeof name === 'string' && typeof value === 'string') {
         var lower = name.toLowerCase();
-        if (lower === 'src' || lower === 'href' || lower === 'poster' || lower === 'data-src') {
+        if (lower === 'src' || lower === 'href' || lower === 'poster' || lower === 'data-src' || lower === 'action') {
           value = toProxyUrl(value);
         }
       }
@@ -336,7 +403,7 @@ function buildProxyShim(finalUrl, code, baseDomain) {
     window.FontFace = function(family, source, descriptors) {
       try {
         if (typeof source === 'string') {
-          source = source.replace(/url\(\s*(['"]?)([^)'"\s]+)\\1\s*\)/gi, function(m, q, ref) {
+          source = source.replace(/url\\(\\s*(['"]?)([^)'"\\s]+)\\1\\s*\\)/gi, function(m, q, ref) {
             return 'url(' + (q || '"') + toProxyUrl(ref) + (q || '"') + ')';
           });
         }
@@ -346,7 +413,29 @@ function buildProxyShim(finalUrl, code, baseDomain) {
     window.FontFace.prototype = OrigFontFace.prototype;
   }
 
-  // 4. Preserve shortened URL in browser address bar on SPA history mutations
+  // 4. Intercept clicks on dynamically generated <a> links so internal navigation stays inside proxy
+  document.addEventListener('click', function(e) {
+    var anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!anchor) return;
+    var rawHref = anchor.getAttribute('href');
+    if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) return;
+    var proxied = toProxyUrl(rawHref);
+    if (proxied && proxied.indexOf('/_proxy/') !== -1 && rawHref.indexOf('/_proxy/') === -1) {
+      e.preventDefault();
+      window.location.assign(proxied);
+    }
+  }, true);
+
+  // 5. Intercept window.open for same-site URLs
+  if (window.open) {
+    var origWinOpen = window.open;
+    window.open = function(url, target, features) {
+      if (typeof url === 'string') url = toProxyUrl(url);
+      return origWinOpen.call(this, url, target, features);
+    };
+  }
+
+  // 6. Preserve shortened URL in browser address bar on SPA history mutations
   if (window.history) {
     var origPush = history.pushState;
     var origReplace = history.replaceState;
@@ -361,11 +450,13 @@ function buildProxyShim(finalUrl, code, baseDomain) {
 </script>`;
 }
 
-/**
- * Rewrites HTML tag attributes WITHOUT touching inline <script> or <style> contents.
- */
 function rewriteHtmlTagAttributes(tagHtml, finalUrl, code, baseDomain) {
   let out = tagHtml;
+
+  // Strip integrity="..." on rewritten tags so CSS/JS rewriting never triggers SRI mismatch
+  if (/\bintegrity\s*=/i.test(out)) {
+    out = out.replace(/\s*\bintegrity\s*=\s*(["'])[^"']*\1/gi, '');
+  }
 
   out = out.replace(
     /(\b(?:src|poster|data-src)\s*=\s*)(["'])([^"']+)\2/gi,
@@ -384,6 +475,13 @@ function rewriteHtmlTagAttributes(tagHtml, finalUrl, code, baseDomain) {
     );
   }
 
+  if (/^<form\b/i.test(out)) {
+    out = out.replace(
+      /(\baction\s*=\s*)(["'])([^"']+)\2/gi,
+      (m, prefix, quote, ref) => `${prefix}${quote}${rewriteAssetUrl(ref, finalUrl, code, baseDomain)}${quote}`
+    );
+  }
+
   out = out.replace(
     /(\bstyle\s*=\s*)(["'])([^"']+)\2/gi,
     (m, prefix, quote, cssVal) => `${prefix}${quote}${rewriteCss(cssVal, finalUrl, code, baseDomain)}${quote}`
@@ -392,10 +490,6 @@ function rewriteHtmlTagAttributes(tagHtml, finalUrl, code, baseDomain) {
   return out;
 }
 
-/**
- * Safely rewrites HTML documents by preserving <script> blocks intact, rewriting <style> CSS,
- * rewriting HTML element attributes, and injecting the LinkLite proxy shim + <base> tag.
- */
 function rewriteHtml(htmlText, finalUrl, code) {
   const parsedFinal = new URL(finalUrl);
   const baseDomain = getBaseDomain(parsedFinal.hostname);
@@ -424,7 +518,6 @@ function rewriteHtml(htmlText, finalUrl, code) {
     });
   }).join('');
 
-  // Remove any existing <base> (do NOT inject <base href="https://..."> as it breaks /_proxy/:code resolution!)
   let out = rebuilt.replace(/<base\b[^>]*>/gi, '');
   const shim = buildProxyShim(finalUrl, code, baseDomain);
 
@@ -437,10 +530,6 @@ function rewriteHtml(htmlText, finalUrl, code) {
   return out;
 }
 
-/**
- * Copies safe response headers from upstream to Express response without leaking
- * cookies, security policies that break masking, or hop-by-hop headers.
- */
 function applySafeResponseHeaders(res, upstreamHeaders) {
   upstreamHeaders.forEach((value, key) => {
     if (!STRIPPED_RESPONSE_HEADERS.has(key.toLowerCase())) {
@@ -450,11 +539,13 @@ function applySafeResponseHeaders(res, upstreamHeaders) {
 }
 
 module.exports = {
+  COMPATIBILITY_MESSAGES,
   getBaseDomain,
   isSameSiteDomain,
   extractUpstreamCookies,
   forwardScopedCookies,
   fetchWithSsrfGuard,
+  analyzeUpstreamCompatibility,
   rewriteCss,
   rewriteHtml,
   applySafeResponseHeaders

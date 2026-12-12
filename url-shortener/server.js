@@ -24,11 +24,13 @@ const {
 } = require('./middleware/auth');
 const { uploadAvatar, UPLOADS_DIR } = require('./middleware/upload');
 const {
+  COMPATIBILITY_MESSAGES,
   getBaseDomain,
   isSameSiteDomain,
   extractUpstreamCookies,
   forwardScopedCookies,
   fetchWithSsrfGuard,
+  analyzeUpstreamCompatibility,
   rewriteCss,
   rewriteHtml,
   applySafeResponseHeaders
@@ -977,6 +979,46 @@ app.post('/api/urls/bulk-delete', requireAuth, async (req, res, next) => {
   }
 });
 
+// GET /api/urls/:code/compatibility -> Inspect proxy compatibility status for a link
+app.get('/api/urls/:code/compatibility', requireAuth, async (req, res, next) => {
+  try {
+    const code = req.params.code ? req.params.code.trim() : '';
+    const link = await Url.findOne({ code }).lean();
+    if (!link) {
+      return res.status(404).json({ error: 'Short URL not found.' });
+    }
+    if (req.user.role !== 'admin' && (!link.userId || link.userId.toString() !== req.user.id)) {
+      return res.status(403).json({ error: 'You do not have permission to inspect this link.' });
+    }
+
+    try {
+      const { response: upstreamRes, finalUrl } = await fetchWithSsrfGuard(link.originalUrl, req.headers);
+      const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+      const bodyText = contentType.includes('text/html') ? await upstreamRes.text() : '';
+      const compat = analyzeUpstreamCompatibility(upstreamRes.status, finalUrl, contentType, bodyText);
+      return res.status(200).json({
+        code,
+        httpStatus: upstreamRes.status,
+        ...compat
+      });
+    } catch (err) {
+      return res.status(200).json({
+        code,
+        httpStatus: 502,
+        compatible: false,
+        codeStatus: err.compatStatus || 'BLOCKED_PROXY',
+        title: 'Proxy Compatibility Issue',
+        message: err.compatStatus === 'UNAVAILABLE'
+          ? COMPATIBILITY_MESSAGES.UNAVAILABLE
+          : COMPATIBILITY_MESSAGES.BLOCKED_PROXY,
+        detail: err.message
+      });
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/urls/:code/qr -> Generate downloadable QR Code as DataURL
 app.get('/api/urls/:code/qr', async (req, res, next) => {
   try {
@@ -1657,7 +1699,7 @@ app.get('/:code', async (req, res, next) => {
       }
     }
 
-    // 6. Reverse-proxy fetch with SSRF protection (no silent fallback to 302 redirect)
+    // 6. Reverse-proxy fetch with SSRF protection & compatibility detection (no silent 302 fallback)
     let upstreamRes;
     let finalUrl;
     try {
@@ -1666,20 +1708,33 @@ app.get('/:code', async (req, res, next) => {
       upstreamRes = fetched.response;
       finalUrl = fetched.finalUrl;
     } catch (proxyErr) {
+      const isUnavailable = proxyErr.compatStatus === 'UNAVAILABLE';
       return renderStatusPage(
         res,
         502,
-        'Unable to Display Masked Destination',
-        `LinkLite could not load this destination through URL masking: ${proxyErr.message}`
+        isUnavailable ? 'Destination Temporarily Unavailable' : 'Destination Blocks Proxy Access',
+        `${isUnavailable ? COMPATIBILITY_MESSAGES.UNAVAILABLE : COMPATIBILITY_MESSAGES.BLOCKED_PROXY} (${proxyErr.message})`
       );
     }
 
-    if (upstreamRes.status >= 400) {
+    const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+    const textBody = contentType.includes('text/html') || contentType.includes('text/css')
+      ? await upstreamRes.text()
+      : null;
+
+    const compat = analyzeUpstreamCompatibility(
+      upstreamRes.status,
+      finalUrl,
+      contentType,
+      textBody || ''
+    );
+
+    if (!compat.compatible) {
       return renderStatusPage(
         res,
-        502,
-        'Destination Blocked Masking',
-        `The destination website responded with HTTP ${upstreamRes.status} and cannot be displayed through LinkLite URL masking.`
+        compat.code === 'REQUIRES_SESSION' ? 401 : 502,
+        compat.title,
+        `${compat.message} ${compat.detail}`
       );
     }
 
@@ -1704,18 +1759,15 @@ app.get('/:code', async (req, res, next) => {
     // 8. Return proxied response while keeping short URL in address bar
     applySafeResponseHeaders(res, upstreamRes.headers);
     forwardScopedCookies(res, upstreamRes.headers, link.code);
-    const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
 
     if (contentType.includes('text/html')) {
-      const htmlText = await upstreamRes.text();
-      const rewrittenHtml = rewriteHtml(htmlText, finalUrl, link.code);
+      const rewrittenHtml = rewriteHtml(textBody, finalUrl, link.code);
       return res.status(upstreamRes.status).send(rewrittenHtml);
     }
 
     if (contentType.includes('text/css')) {
-      const cssText = await upstreamRes.text();
       const finalBaseDomain = getBaseDomain(new URL(finalUrl).hostname);
-      return res.status(upstreamRes.status).send(rewriteCss(cssText, finalUrl, link.code, finalBaseDomain));
+      return res.status(upstreamRes.status).send(rewriteCss(textBody, finalUrl, link.code, finalBaseDomain));
     }
 
     const buffer = Buffer.from(await upstreamRes.arrayBuffer());
