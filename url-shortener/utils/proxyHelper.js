@@ -316,6 +316,36 @@ function buildProxyShim(finalUrl, code, baseDomain) {
   hookProp(window.HTMLLinkElement, 'href');
   hookProp(window.HTMLImageElement, 'src');
 
+  // 3b. Intercept setAttribute for src/href/poster/data-src
+  var origSetAttr = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function(name, value) {
+    try {
+      if (typeof name === 'string' && typeof value === 'string') {
+        var lower = name.toLowerCase();
+        if (lower === 'src' || lower === 'href' || lower === 'poster' || lower === 'data-src') {
+          value = toProxyUrl(value);
+        }
+      }
+    } catch (e) {}
+    return origSetAttr.call(this, name, value);
+  };
+
+  // 3c. Intercept FontFace url(...) sources
+  if (window.FontFace) {
+    var OrigFontFace = window.FontFace;
+    window.FontFace = function(family, source, descriptors) {
+      try {
+        if (typeof source === 'string') {
+          source = source.replace(/url\(\s*(['"]?)([^)'"\s]+)\\1\s*\)/gi, function(m, q, ref) {
+            return 'url(' + (q || '"') + toProxyUrl(ref) + (q || '"') + ')';
+          });
+        }
+      } catch (e) {}
+      return new OrigFontFace(family, source, descriptors);
+    };
+    window.FontFace.prototype = OrigFontFace.prototype;
+  }
+
   // 4. Preserve shortened URL in browser address bar on SPA history mutations
   if (window.history) {
     var origPush = history.pushState;
@@ -394,14 +424,14 @@ function rewriteHtml(htmlText, finalUrl, code) {
     });
   }).join('');
 
+  // Remove any existing <base> (do NOT inject <base href="https://..."> as it breaks /_proxy/:code resolution!)
   let out = rebuilt.replace(/<base\b[^>]*>/gi, '');
   const shim = buildProxyShim(finalUrl, code, baseDomain);
-  const baseTag = `<base href="${finalUrl.replace(/"/g, '&quot;')}">`;
 
   if (/<head\b[^>]*>/i.test(out)) {
-    out = out.replace(/<head\b[^>]*>/i, (m) => `${m}\n  ${baseTag}\n  ${shim}`);
+    out = out.replace(/<head\b[^>]*>/i, (m) => `${m}\n  ${shim}`);
   } else {
-    out = `${baseTag}\n${shim}\n${out}`;
+    out = `${shim}\n${out}`;
   }
 
   return out;

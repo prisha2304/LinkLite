@@ -1725,6 +1725,69 @@ app.get('/:code', async (req, res, next) => {
   }
 });
 
+// Referer-scoped sub-path proxy fallback for compiled JS/CSS assets requesting root-relative paths (e.g. /_next/...)
+app.use(async (req, res, next) => {
+  try {
+    if (
+      req.path.startsWith('/api/') ||
+      req.path.startsWith('/uploads/') ||
+      req.path.startsWith('/_proxy/')
+    ) {
+      return next();
+    }
+
+    const referer = req.headers.referer || '';
+    if (!referer) return next();
+
+    let refUrl;
+    try {
+      refUrl = new URL(referer);
+    } catch {
+      return next();
+    }
+
+    // Extract short code from Referer: either /:code or /_proxy/:code
+    let code = null;
+    const proxyMatch = refUrl.pathname.match(/^\/_proxy\/([^/]+)/);
+    if (proxyMatch) {
+      code = decodeURIComponent(proxyMatch[1]);
+    } else {
+      const segs = refUrl.pathname.split('/').filter(Boolean);
+      if (segs.length === 1 && !RESERVED_SLUGS.includes(segs[0].toLowerCase())) {
+        code = decodeURIComponent(segs[0]);
+      }
+    }
+
+    if (!code) return next();
+
+    const link = await Url.findOne({ code }).lean();
+    if (!link || !link.isActive) return next();
+    if (link.expiryDate && new Date(link.expiryDate) < new Date()) return next();
+
+    const targetUrl = new URL(req.originalUrl, new URL(link.originalUrl).origin).href;
+    const upstreamCookie = extractUpstreamCookies(req.cookies, code);
+    const { response: upstreamRes, finalUrl } = await fetchWithSsrfGuard(targetUrl, req.headers, {
+      method: req.method,
+      upstreamCookie
+    });
+
+    applySafeResponseHeaders(res, upstreamRes.headers);
+    forwardScopedCookies(res, upstreamRes.headers, code);
+
+    const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/css')) {
+      const cssText = await upstreamRes.text();
+      const finalBaseDomain = getBaseDomain(new URL(finalUrl).hostname);
+      return res.status(upstreamRes.status).send(rewriteCss(cssText, finalUrl, code, finalBaseDomain));
+    }
+
+    const buffer = Buffer.from(await upstreamRes.arrayBuffer());
+    return res.status(upstreamRes.status).send(buffer);
+  } catch {
+    return next();
+  }
+});
+
 // Central Error Handler (handling Mongoose, JWT, JSON parsing, and generic errors)
 app.use((err, req, res, next) => {
   console.error('Unhandled server error:', err);
