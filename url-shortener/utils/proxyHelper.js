@@ -265,12 +265,15 @@ function rewriteAssetUrl(rawRef, baseUrl, code, baseDomain) {
       return rawRef;
     }
 
-    return `/_proxy/$DIL0?url=$DIL1`;
+    if (isSameSiteDomain(resolved.hostname, baseDomain)) {
+      return `/_proxy/${encodeURIComponent(code)}?url=${encodeURIComponent(resolved.href)}`;
+    }
+
+    return resolved.href;
   } catch {
     return rawRef;
   }
 }
-
 function rewriteSrcset(srcsetVal, baseUrl, code, baseDomain) {
   return srcsetVal
     .split(',')
