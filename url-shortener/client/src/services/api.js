@@ -1,5 +1,8 @@
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+
 const BACKEND_ORIGIN =
   import.meta.env.VITE_SHORT_BASE_URL ||
+  API_BASE ||
   (import.meta.env.DEV
     ? (import.meta.env.VITE_BACKEND_ORIGIN || 'http://localhost:3000')
     : window.location.origin);
@@ -25,8 +28,9 @@ export function getAvatarUrl(avatar) {
 }
 
 async function request(url, options = {}) {
+  const fullUrl = url.startsWith('http') ? url : `${API_BASE}${url}`;
   try {
-    const res = await fetch(url, {
+    const res = await fetch(fullUrl, {
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
@@ -63,11 +67,11 @@ export const api = {
     request('/api/auth/change-password', { method: 'PATCH', body: JSON.stringify(payload) }),
   signInWithGoogleDemo: (payload = {}) =>
     request('/api/auth/google', { method: 'POST', body: JSON.stringify(payload) }),
-  getGoogleAuthUrl: () => '/api/auth/google',
+  getGoogleAuthUrl: () => `${API_BASE}/api/auth/google`,
   uploadAvatar: (file) => {
     const formData = new FormData();
     formData.append('avatar', file);
-    return fetch('/api/auth/avatar', {
+    return fetch(`${API_BASE}/api/auth/avatar`, {
       method: 'POST',
       credentials: 'include',
       body: formData

@@ -1,43 +1,54 @@
+# Render Blueprint Configuration for LinkLite
+# Placed at the Git repository root so Render detects it automatically on the main branch.
+
 services:
+  # 1. Node.js + Express Backend (API Gateway, Auth, URLs, Analytics, Admin, Reverse Proxy)
   - type: web
     name: linklite-backend
     runtime: node
     plan: free
-    rootDir: .
+    rootDir: url-shortener
     buildCommand: npm ci
-    startCommand: node server.js
+    startCommand: node seedAdmin.js && node server.js
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: 3000
       - key: MONGODB_URI
         sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: REDIS_URL
         fromService:
-          type: redis
+          type: keyvalue
           name: linklite-redis
           property: connectionString
       - key: CLIENT_URL
         sync: false
       - key: API_BASE_URL
         sync: false
+      - key: ADMIN_EMAIL
+        value: admin@linklite.com
+      - key: ADMIN_PASSWORD
+        sync: false
 
+  # 2. React + Vite Static Frontend
   - type: web
     name: linklite-frontend
     runtime: static
-    rootDir: client
+    rootDir: url-shortener/client
     buildCommand: npm ci && npm run build
     staticPublishPath: dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false
     routes:
       - type: rewrite
         source: /*
         destination: /index.html
 
-  - type: redis
+  # 3. Render Key Value (Redis-compatible cache for URL lookups & analytics)
+  - type: keyvalue
     name: linklite-redis
     plan: free
     ipAllowList: []
