@@ -24,6 +24,10 @@ const {
 } = require('./middleware/auth');
 const { uploadAvatar, UPLOADS_DIR } = require('./middleware/upload');
 const {
+  getBaseDomain,
+  isSameSiteDomain,
+  extractUpstreamCookies,
+  forwardScopedCookies,
   fetchWithSsrfGuard,
   rewriteCss,
   rewriteHtml,
@@ -1463,8 +1467,8 @@ app.post('/api/urls/:code/verify-password', async (req, res, next) => {
   }
 });
 
-// GET /_proxy/:code -> Scoped reverse-proxy for relative/same-origin assets (CSS, JS, images)
-app.get('/_proxy/:code', async (req, res) => {
+// ALL /_proxy/:code -> Scoped reverse-proxy for relative/same-site assets, HTML navigation & API calls
+app.all('/_proxy/:code', async (req, res) => {
   try {
     const code = req.params.code;
     const targetUrl = req.query.url ? String(req.query.url) : '';
@@ -1492,20 +1496,36 @@ app.get('/_proxy/:code', async (req, res) => {
       return res.status(400).send('Invalid asset URL.');
     }
 
-    const baseHost = parsedOrigin.hostname.replace(/^www\./i, '').toLowerCase();
-    const targetHost = parsedTarget.hostname.replace(/^www\./i, '').toLowerCase();
-    if (targetHost !== baseHost && !targetHost.endsWith(`.${baseHost}`)) {
+    const baseDomain = getBaseDomain(parsedOrigin.hostname);
+    if (!isSameSiteDomain(parsedTarget.hostname, baseDomain)) {
       return res.status(403).send('Cross-origin asset proxying is not permitted.');
     }
 
-    const { response: upstreamRes, finalUrl } = await fetchWithSsrfGuard(targetUrl, req.headers);
+    const upstreamCookie = extractUpstreamCookies(req.cookies, code);
+    const reqBody =
+      req.method !== 'GET' && req.method !== 'HEAD' && req.body && Object.keys(req.body).length > 0
+        ? JSON.stringify(req.body)
+        : undefined;
+
+    const { response: upstreamRes, finalUrl } = await fetchWithSsrfGuard(targetUrl, req.headers, {
+      method: req.method,
+      body: reqBody,
+      upstreamCookie
+    });
+
     applySafeResponseHeaders(res, upstreamRes.headers);
+    forwardScopedCookies(res, upstreamRes.headers, code);
 
     const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html')) {
+      const htmlText = await upstreamRes.text();
+      return res.status(upstreamRes.status).send(rewriteHtml(htmlText, finalUrl, code));
+    }
+
     if (contentType.includes('text/css')) {
       const cssText = await upstreamRes.text();
-      const parsedFinal = new URL(finalUrl);
-      return res.status(upstreamRes.status).send(rewriteCss(cssText, finalUrl, code, parsedFinal.origin));
+      const finalBaseDomain = getBaseDomain(new URL(finalUrl).hostname);
+      return res.status(upstreamRes.status).send(rewriteCss(cssText, finalUrl, code, finalBaseDomain));
     }
 
     const buffer = Buffer.from(await upstreamRes.arrayBuffer());
@@ -1641,7 +1661,8 @@ app.get('/:code', async (req, res, next) => {
     let upstreamRes;
     let finalUrl;
     try {
-      const fetched = await fetchWithSsrfGuard(link.originalUrl, req.headers);
+      const upstreamCookie = extractUpstreamCookies(req.cookies, link.code);
+      const fetched = await fetchWithSsrfGuard(link.originalUrl, req.headers, { upstreamCookie });
       upstreamRes = fetched.response;
       finalUrl = fetched.finalUrl;
     } catch (proxyErr) {
@@ -1682,6 +1703,7 @@ app.get('/:code', async (req, res, next) => {
 
     // 8. Return proxied response while keeping short URL in address bar
     applySafeResponseHeaders(res, upstreamRes.headers);
+    forwardScopedCookies(res, upstreamRes.headers, link.code);
     const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
 
     if (contentType.includes('text/html')) {
@@ -1692,8 +1714,8 @@ app.get('/:code', async (req, res, next) => {
 
     if (contentType.includes('text/css')) {
       const cssText = await upstreamRes.text();
-      const parsedFinal = new URL(finalUrl);
-      return res.status(upstreamRes.status).send(rewriteCss(cssText, finalUrl, link.code, parsedFinal.origin));
+      const finalBaseDomain = getBaseDomain(new URL(finalUrl).hostname);
+      return res.status(upstreamRes.status).send(rewriteCss(cssText, finalUrl, link.code, finalBaseDomain));
     }
 
     const buffer = Buffer.from(await upstreamRes.arrayBuffer());
