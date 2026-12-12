@@ -53,8 +53,12 @@ export const api = {
   updateProfile: (payload) =>
     request('/api/auth/profile', { method: 'PATCH', body: JSON.stringify(payload) }),
   signIn: (payload) => request('/api/auth/signin', { method: 'POST', body: JSON.stringify(payload) }),
+  adminSignIn: (payload) =>
+    request('/api/auth/admin/signin', { method: 'POST', body: JSON.stringify(payload) }),
   signUp: (payload) => request('/api/auth/signup', { method: 'POST', body: JSON.stringify(payload) }),
   signOut: () => request('/api/auth/signout', { method: 'POST' }),
+  changePassword: (payload) =>
+    request('/api/auth/change-password', { method: 'PATCH', body: JSON.stringify(payload) }),
   signInWithGoogleDemo: (payload = {}) =>
     request('/api/auth/google', { method: 'POST', body: JSON.stringify(payload) }),
   getGoogleAuthUrl: () => '/api/auth/google',
@@ -102,5 +106,27 @@ export const api = {
   // Analytics & Contact
   fetchAnalytics: () => request('/api/analytics'),
   submitContact: (payload) =>
-    request('/api/contact', { method: 'POST', body: JSON.stringify(payload) })
+    request('/api/contact', { method: 'POST', body: JSON.stringify(payload) }),
+
+  // Admin APIs
+  fetchAdminAnalytics: () => request('/api/admin/analytics'),
+  fetchAdminUsers: ({ search = '', role = 'all' } = {}) => {
+    const params = new URLSearchParams();
+    if (search.trim()) params.set('search', search.trim());
+    if (role && role !== 'all') params.set('role', role);
+    const qs = params.toString();
+    return request(`/api/admin/users${qs ? `?${qs}` : ''}`);
+  },
+  fetchAdminUrls: ({ search = '', status = 'all', sort = 'newest' } = {}) => {
+    const params = new URLSearchParams();
+    if (search.trim()) params.set('search', search.trim());
+    if (status && status !== 'all') params.set('status', status);
+    if (sort) params.set('sort', sort);
+    const qs = params.toString();
+    return request(`/api/admin/urls${qs ? `?${qs}` : ''}`);
+  },
+  adminToggleUrlStatus: (code) =>
+    request(`/api/admin/urls/${encodeURIComponent(code)}/toggle-status`, { method: 'PATCH' }),
+  adminDeleteUrl: (code) =>
+    request(`/api/admin/urls/${encodeURIComponent(code)}`, { method: 'DELETE' })
 };

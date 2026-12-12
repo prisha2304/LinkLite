@@ -1,18 +1,21 @@
 import { useRef, useState } from 'react';
-import { NavLink, Link } from 'react-router-dom';
+import { NavLink, Link, useNavigate } from 'react-router-dom';
 import { useLinks } from '../hooks/useLinks';
 import { api, getAvatarUrl } from '../services/api';
 
-export default function Navbar({ onOpenAuth }) {
-  const { user, checkAuth, refreshData } = useLinks();
+export default function Navbar() {
+  const { user, checkAuth } = useLinks();
+  const navigate = useNavigate();
   const fileInputRef = useRef(null);
   const [uploading, setUploading] = useState(false);
+
+  const isAdmin = user?.role === 'admin';
 
   const handleSignOut = async () => {
     try {
       await api.signOut();
       await checkAuth();
-      await refreshData();
+      navigate('/');
     } catch (err) {
       console.error('Sign out error:', err);
     }
@@ -54,37 +57,64 @@ export default function Navbar({ onOpenAuth }) {
         </div>
 
         <ul className="nav-links">
-          <li>
-            <NavLink to="/" end className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-              Home
-            </NavLink>
-          </li>
-          <li>
-            <NavLink to="/manage" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-              Manage Links
-            </NavLink>
-          </li>
-          <li>
-            <NavLink to="/analytics" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-              Analytics
-            </NavLink>
-          </li>
-          <li>
-            <NavLink to="/about" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-              About Us
-            </NavLink>
-          </li>
-          <li>
-            <NavLink to="/contact" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-              Contact Us
-            </NavLink>
-          </li>
-          {user && (
-            <li>
-              <NavLink to="/profile" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-                Profile
-              </NavLink>
-            </li>
+          {!user && (
+            <>
+              <li>
+                <NavLink to="/" end className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+                  Home
+                </NavLink>
+              </li>
+              <li>
+                <NavLink to="/about" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+                  About Us
+                </NavLink>
+              </li>
+              <li>
+                <NavLink to="/contact" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+                  Contact Us
+                </NavLink>
+              </li>
+            </>
+          )}
+
+          {user && !isAdmin && (
+            <>
+              <li>
+                <NavLink to="/dashboard" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+                  Dashboard
+                </NavLink>
+              </li>
+              <li>
+                <NavLink to="/manage" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+                  Manage Links
+                </NavLink>
+              </li>
+              <li>
+                <NavLink to="/analytics" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+                  Analytics
+                </NavLink>
+              </li>
+              <li>
+                <NavLink to="/profile" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+                  Profile
+                </NavLink>
+              </li>
+            </>
+          )}
+
+          {user && isAdmin && (
+            <>
+              <li>
+                <NavLink to="/admin/dashboard" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+                  Admin Dashboard
+                </NavLink>
+              </li>
+              <li>
+                <NavLink to="/profile" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+                  Profile
+                </NavLink>
+              </li>
+            </>
           )}
         </ul>
 
@@ -99,7 +129,6 @@ export default function Navbar({ onOpenAuth }) {
                 style={{ display: 'none' }}
               />
 
-              {/* Clickable Profile Avatar & Username */}
               <Link
                 to="/profile"
                 style={{
@@ -109,8 +138,7 @@ export default function Navbar({ onOpenAuth }) {
                   textDecoration: 'none',
                   color: 'inherit',
                   padding: '0.2rem 0.4rem',
-                  borderRadius: '6px',
-                  transition: 'background 0.2s ease'
+                  borderRadius: '6px'
                 }}
                 title="View & Edit Profile"
               >
@@ -135,6 +163,14 @@ export default function Navbar({ onOpenAuth }) {
                 <span className="user-greeting" style={{ margin: 0 }}>
                   <strong>{user.username}</strong>
                 </span>
+                {isAdmin && (
+                  <span
+                    className="badge badge-disabled"
+                    style={{ fontSize: '0.68rem', padding: '0.15rem 0.4rem' }}
+                  >
+                    ADMIN
+                  </span>
+                )}
               </Link>
 
               <button
@@ -148,25 +184,17 @@ export default function Navbar({ onOpenAuth }) {
                 {uploading ? '⏳' : '📷 Photo'}
               </button>
               <button type="button" onClick={handleSignOut} className="btn btn-sm btn-outline">
-                Sign Out
+                Logout
               </button>
             </div>
           ) : (
             <div className="auth-buttons">
-              <button
-                type="button"
-                onClick={() => onOpenAuth('signin')}
-                className="btn btn-sm btn-secondary"
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenAuth('signup')}
-                className="btn btn-sm btn-primary"
-              >
-                Sign Up
-              </button>
+              <Link to="/login" className="btn btn-sm btn-secondary">
+                Login
+              </Link>
+              <Link to="/register" className="btn btn-sm btn-primary">
+                Register
+              </Link>
             </div>
           )}
         </div>

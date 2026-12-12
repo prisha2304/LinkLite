@@ -13,9 +13,10 @@ export function getLinkStatus(link) {
 
 const initialState = {
   user: null,
+  authLoading: true,
   links: [],
   analytics: null,
-  loading: true,
+  loading: false,
   error: null,
   search: '',
   statusFilter: 'all',
@@ -43,7 +44,16 @@ function linksReducer(state, action) {
     case 'FETCH_ERROR':
       return { ...state, loading: false, error: action.payload };
     case 'SET_USER':
-      return { ...state, user: action.payload };
+      return { ...state, user: action.payload, authLoading: false };
+    case 'CLEAR_PRIVATE_DATA':
+      return {
+        ...state,
+        links: [],
+        analytics: null,
+        loading: false,
+        error: null,
+        selectedCodes: []
+      };
     case 'SET_SEARCH':
       return { ...state, search: action.payload };
     case 'SET_STATUS_FILTER':
@@ -114,14 +124,25 @@ export function LinksProvider({ children }) {
   const checkAuth = useCallback(async () => {
     try {
       const data = await api.getMe();
-      dispatch({ type: 'SET_USER', payload: data.user || null });
+      const authenticatedUser = data.user || null;
+      dispatch({ type: 'SET_USER', payload: authenticatedUser });
+      if (!authenticatedUser) {
+        dispatch({ type: 'CLEAR_PRIVATE_DATA' });
+      }
+      return authenticatedUser;
     } catch {
       dispatch({ type: 'SET_USER', payload: null });
+      dispatch({ type: 'CLEAR_PRIVATE_DATA' });
+      return null;
     }
   }, []);
 
   useEffect(() => {
-    checkAuth().then(() => refreshData(''));
+    checkAuth().then((authenticatedUser) => {
+      if (authenticatedUser) {
+        refreshData('');
+      }
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

@@ -67,7 +67,8 @@ const urlSchema = new mongoose.Schema(
       default: true
     },
     userId: {
-      type: String,
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
       default: null
     }
   },

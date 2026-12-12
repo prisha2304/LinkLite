@@ -11,7 +11,8 @@ function signToken(user) {
   const payload = {
     id: user._id ? user._id.toString() : user.id,
     username: user.username,
-    email: user.email
+    email: user.email,
+    role: user.role || 'customer'
   };
   return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
 }
@@ -93,10 +94,32 @@ function requireAuth(req, res, next) {
   next();
 }
 
+/**
+ * Role-based authorization middleware:
+ * Rejects requests whose authenticated user does not have one of the allowed roles.
+ */
+function requireRole(...allowedRoles) {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    }
+    if (!allowedRoles.includes(req.user.role)) {
+      return res.status(403).json({
+        error: 'Access denied. You do not have permission to access this resource.'
+      });
+    }
+    next();
+  };
+}
+
+const requireAdmin = requireRole('admin');
+
 module.exports = {
   signToken,
   setAuthCookie,
   clearAuthCookie,
   authenticateUser,
-  requireAuth
+  requireAuth,
+  requireRole,
+  requireAdmin
 };

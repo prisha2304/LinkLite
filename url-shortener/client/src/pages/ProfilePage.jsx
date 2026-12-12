@@ -19,6 +19,13 @@ export default function ProfilePage() {
   // Upload avatar states
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
+  // Change password states
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+
   // Alerts
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -122,6 +129,40 @@ export default function ProfilePage() {
     }
   };
 
+  const handleSavePassword = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSuccessMsg('');
+
+    if (newPassword.length < 6) {
+      setErrorMsg('New password must be at least 6 characters long.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setErrorMsg('New passwords do not match.');
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      await api.changePassword({
+        currentPassword: user.hasPasswordAuth ? currentPassword : '',
+        newPassword
+      });
+      await checkAuth();
+      setIsChangingPassword(false);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setSuccessMsg('Password updated successfully!');
+      setTimeout(() => setSuccessMsg(''), 4000);
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to update password.');
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
   const formattedDate = user.createdAt
     ? new Date(user.createdAt).toLocaleDateString(undefined, {
         year: 'numeric',
@@ -222,6 +263,11 @@ export default function ProfilePage() {
               <h2 style={{ fontSize: '1.4rem', color: '#0f172a', margin: 0 }}>
                 {user.username}
               </h2>
+              <span
+                className={`badge ${user.role === 'admin' ? 'badge-disabled' : 'badge-active'}`}
+              >
+                {user.role === 'admin' ? 'Admin' : 'Customer'}
+              </span>
               {user.hasGoogleAuth ? (
                 <span className="badge badge-active" title="Google OAuth Linked">
                   Google Account
@@ -363,6 +409,94 @@ export default function ProfilePage() {
                 : '🔑 LinkLite Direct Authentication'}
             </span>
           </div>
+
+          {/* Security / Password Row */}
+          <div
+            style={{
+              padding: '0.75rem 0',
+              borderBottom: '1px solid #f1f5f9'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <span style={{ fontSize: '0.85rem', color: '#64748b', display: 'block' }}>
+                  Password
+                </span>
+                <span style={{ fontSize: '0.95rem', color: '#1e293b', fontWeight: '500' }}>
+                  {user.hasPasswordAuth ? '••••••••••••' : 'Not configured (Google OAuth)'}
+                </span>
+              </div>
+              {!isChangingPassword && (
+                <button
+                  type="button"
+                  onClick={() => setIsChangingPassword(true)}
+                  className="btn btn-sm btn-outline"
+                >
+                  🔒 Change Password
+                </button>
+              )}
+            </div>
+
+            {isChangingPassword && (
+              <form onSubmit={handleSavePassword} style={{ marginTop: '0.75rem' }}>
+                {user.hasPasswordAuth && (
+                  <div className="form-group">
+                    <label htmlFor="current-password">Current Password:</label>
+                    <input
+                      type="password"
+                      id="current-password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      required
+                    />
+                  </div>
+                )}
+                <div className="form-group">
+                  <label htmlFor="new-password">New Password:</label>
+                  <input
+                    type="password"
+                    id="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    minLength={6}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="confirm-new-password">Confirm New Password:</label>
+                  <input
+                    type="password"
+                    id="confirm-new-password"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    minLength={6}
+                    required
+                  />
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <button
+                    type="submit"
+                    disabled={savingPassword}
+                    className="btn btn-sm btn-primary"
+                  >
+                    {savingPassword ? 'Updating...' : 'Update Password'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsChangingPassword(false);
+                      setCurrentPassword('');
+                      setNewPassword('');
+                      setConfirmNewPassword('');
+                    }}
+                    className="btn btn-sm btn-secondary"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
         </div>
 
         {/* Link Activity Stats Summary */}
@@ -426,8 +560,11 @@ export default function ProfilePage() {
           }}
         >
           <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <Link to="/manage" className="btn btn-primary">
-              Manage My Links
+            <Link
+              to={user.role === 'admin' ? '/admin/dashboard' : '/manage'}
+              className="btn btn-primary"
+            >
+              {user.role === 'admin' ? 'Go to Admin Dashboard' : 'Manage My Links'}
             </Link>
             <Link to="/" className="btn btn-outline">
               Back to Home

@@ -1,13 +1,18 @@
-import { useState, useEffect } from 'react';
+import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { LinksProvider } from './context/LinksContext';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import EditModal from './components/EditModal';
 import QrModal from './components/QrModal';
-import AuthModal from './components/AuthModal';
+import ProtectedRoute from './components/ProtectedRoute';
 
 import HomePage from './pages/HomePage';
+import LoginPage from './pages/LoginPage';
+import RegisterPage from './pages/RegisterPage';
+import CustomerDashboardPage from './pages/CustomerDashboardPage';
+import AdminLoginPage from './pages/AdminLoginPage';
+import AdminDashboardPage from './pages/AdminDashboardPage';
 import ManageLinksPage from './pages/ManageLinksPage';
 import AnalyticsPage from './pages/AnalyticsPage';
 import AboutPage from './pages/AboutPage';
@@ -16,8 +21,6 @@ import UnlockPage from './pages/UnlockPage';
 import ProfilePage from './pages/ProfilePage';
 
 export default function App() {
-  const [authModal, setAuthModal] = useState({ open: false, mode: 'signin' });
-
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.has('auth')) {
@@ -25,29 +28,69 @@ export default function App() {
     }
   }, []);
 
-  const handleOpenAuth = (mode = 'signin') => {
-    setAuthModal({ open: true, mode });
-  };
-
-  const handleCloseAuth = () => {
-    setAuthModal((prev) => ({ ...prev, open: false }));
-  };
-
   return (
     <LinksProvider>
       <BrowserRouter>
         <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
-          <Navbar onOpenAuth={handleOpenAuth} />
+          <Navbar />
 
           <main className="main-container">
             <Routes>
+              {/* Public Routes */}
               <Route path="/" element={<HomePage />} />
-              <Route path="/manage" element={<ManageLinksPage />} />
-              <Route path="/analytics" element={<AnalyticsPage />} />
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/register" element={<RegisterPage />} />
+              <Route path="/admin/login" element={<AdminLoginPage />} />
               <Route path="/about" element={<AboutPage />} />
               <Route path="/contact" element={<ContactPage />} />
-              <Route path="/profile" element={<ProfilePage />} />
               <Route path="/unlock/:code" element={<UnlockPage />} />
+
+              {/* Protected Customer Routes */}
+              <Route
+                path="/dashboard"
+                element={
+                  <ProtectedRoute requiredRole="customer">
+                    <CustomerDashboardPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/manage"
+                element={
+                  <ProtectedRoute requiredRole="customer">
+                    <ManageLinksPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/analytics"
+                element={
+                  <ProtectedRoute requiredRole="customer">
+                    <AnalyticsPage />
+                  </ProtectedRoute>
+                }
+              />
+
+              {/* Protected Admin Routes */}
+              <Route
+                path="/admin/dashboard"
+                element={
+                  <ProtectedRoute requiredRole="admin" redirectTo="/admin/login">
+                    <AdminDashboardPage />
+                  </ProtectedRoute>
+                }
+              />
+
+              {/* Shared Authenticated Profile Route */}
+              <Route
+                path="/profile"
+                element={
+                  <ProtectedRoute>
+                    <ProfilePage />
+                  </ProtectedRoute>
+                }
+              />
+
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </main>
@@ -57,11 +100,6 @@ export default function App() {
           {/* Reusable Modals */}
           <EditModal />
           <QrModal />
-          <AuthModal
-            isOpen={authModal.open}
-            initialMode={authModal.mode}
-            onClose={handleCloseAuth}
-          />
         </div>
       </BrowserRouter>
     </LinksProvider>

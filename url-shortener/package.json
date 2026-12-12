@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "client": "npm --prefix client run dev",
-    "client:build": "npm --prefix client run build"
+    "client:build": "npm --prefix client run build",
+    "seed:admin": "node seedAdmin.js"
   },
   "keywords": [
     "url-shortener",

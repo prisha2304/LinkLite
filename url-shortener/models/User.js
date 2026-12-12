@@ -35,6 +35,11 @@ const userSchema = new mongoose.Schema(
     avatar: {
       type: String,
       default: ''
+    },
+    role: {
+      type: String,
+      enum: ['customer', 'admin'],
+      default: 'customer'
     }
   },
   {
@@ -64,8 +69,10 @@ userSchema.methods.toSafeObject = function () {
     _id: this._id.toString(),
     username: this.username,
     email: this.email,
+    role: this.role || 'customer',
     avatar: this.avatar,
     hasGoogleAuth: Boolean(this.googleId),
+    hasPasswordAuth: Boolean(this.passwordHash && this.passwordSalt),
     createdAt: this.createdAt
   };
 };

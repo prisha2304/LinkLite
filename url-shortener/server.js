@@ -17,7 +17,8 @@ const {
   setAuthCookie,
   clearAuthCookie,
   authenticateUser,
-  requireAuth
+  requireAuth,
+  requireAdmin
 } = require('./middleware/auth');
 const { uploadAvatar, UPLOADS_DIR } = require('./middleware/upload');
 
@@ -32,7 +33,9 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 // Reserved URL slugs that cannot be used as custom aliases
 const RESERVED_SLUGS = [
   'api', 'about.html', 'contact.html', 'style.css', 'script.js',
-  'favicon.ico', 'index.html', 'auth', 'analytics', 'qr'
+  'favicon.ico', 'index.html', 'auth', 'analytics', 'qr',
+  'manage', 'about', 'contact', 'profile', 'login', 'register',
+  'dashboard', 'admin', 'unlock', 'uploads'
 ];
 
 // --- JSON File Helpers (Contact Messages) ---
@@ -250,7 +253,8 @@ app.post('/api/auth/signup', async (req, res, next) => {
 
     const newUser = new User({
       username,
-      email
+      email,
+      role: 'customer'
     });
     newUser.setPassword(password);
     await newUser.save();
@@ -297,6 +301,81 @@ app.post('/api/auth/signin', async (req, res, next) => {
       message: 'Signed in successfully!',
       user: user.toSafeObject(),
       token
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/auth/admin/signin -> Admin-only login endpoint
+app.post('/api/auth/admin/signin', async (req, res, next) => {
+  try {
+    const identifier = req.body.identifier ? String(req.body.identifier).trim() : '';
+    const password = req.body.password ? String(req.body.password) : '';
+
+    if (!identifier || !password) {
+      return res.status(400).json({ error: 'Please provide both admin email/username and password.' });
+    }
+
+    const escapedId = identifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const user = await User.findOne({
+      $or: [
+        { username: { $regex: new RegExp(`^${escapedId}$`, 'i') } },
+        { email: identifier.toLowerCase() }
+      ]
+    });
+
+    if (!user || !user.verifyPassword(password)) {
+      return res.status(401).json({ error: 'Invalid admin credentials.' });
+    }
+
+    if (user.role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied. Admin privileges are required.' });
+    }
+
+    const token = signToken(user);
+    setAuthCookie(res, token);
+
+    return res.status(200).json({
+      message: 'Admin signed in successfully!',
+      user: user.toSafeObject(),
+      token
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PATCH /api/auth/change-password -> Allow authenticated user/admin to change password
+app.patch('/api/auth/change-password', requireAuth, async (req, res, next) => {
+  try {
+    const currentPassword = req.body.currentPassword ? String(req.body.currentPassword) : '';
+    const newPassword = req.body.newPassword ? String(req.body.newPassword) : '';
+
+    if (!newPassword || newPassword.length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+    }
+
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return res.status(404).json({ error: 'User account not found.' });
+    }
+
+    if (user.passwordHash && user.passwordSalt) {
+      if (!currentPassword || !user.verifyPassword(currentPassword)) {
+        return res.status(400).json({ error: 'Current password is incorrect.' });
+      }
+    }
+
+    user.setPassword(newPassword);
+    await user.save();
+
+    const token = signToken(user);
+    setAuthCookie(res, token);
+
+    return res.status(200).json({
+      message: 'Password updated successfully!',
+      user: user.toSafeObject()
     });
   } catch (err) {
     next(err);
@@ -682,8 +761,8 @@ app.post('/api/urls', async (req, res, next) => {
   }
 });
 
-// GET /api/urls -> Get links with search, status filtering, sorting and pagination
-app.get('/api/urls', async (req, res, next) => {
+// GET /api/urls -> Get authenticated user's links with search, status filtering, sorting and pagination
+app.get('/api/urls', requireAuth, async (req, res, next) => {
   try {
     const searchQuery = req.query.search ? String(req.query.search).trim() : '';
     const statusQuery = req.query.status ? String(req.query.status).trim() : 'all';
@@ -692,7 +771,7 @@ app.get('/api/urls', async (req, res, next) => {
     const limit = parseInt(req.query.limit, 10);
     const isPaginated = !isNaN(page) && page > 0 && !isNaN(limit) && limit > 0;
 
-    const userFilter = req.user ? { userId: req.user.id } : { userId: null };
+    const userFilter = { userId: req.user.id };
 
     // Base query conditions
     const conditions = [userFilter];
@@ -770,8 +849,8 @@ app.get('/api/urls', async (req, res, next) => {
   }
 });
 
-// PATCH /api/urls/:code -> Edit destination URL
-app.patch('/api/urls/:code', async (req, res, next) => {
+// PATCH /api/urls/:code -> Edit destination URL (owner or admin)
+app.patch('/api/urls/:code', requireAuth, async (req, res, next) => {
   try {
     const code = req.params.code ? req.params.code.trim() : '';
     const newUrl = req.body.url ? String(req.body.url).trim() : '';
@@ -785,8 +864,8 @@ app.patch('/api/urls/:code', async (req, res, next) => {
       return res.status(404).json({ error: 'Short URL not found' });
     }
 
-    // Verify ownership if registered link
-    if (link.userId && (!req.user || req.user.id !== link.userId)) {
+    // Enforce strict ownership: only owner or admin can edit
+    if (req.user.role !== 'admin' && (!link.userId || link.userId.toString() !== req.user.id)) {
       return res.status(403).json({ error: 'You do not have permission to edit this link.' });
     }
 
@@ -802,8 +881,8 @@ app.patch('/api/urls/:code', async (req, res, next) => {
   }
 });
 
-// PATCH /api/urls/:code/toggle-status -> Enable or disable a link
-app.patch('/api/urls/:code/toggle-status', async (req, res, next) => {
+// PATCH /api/urls/:code/toggle-status -> Enable or disable a link (owner or admin)
+app.patch('/api/urls/:code/toggle-status', requireAuth, async (req, res, next) => {
   try {
     const code = req.params.code ? req.params.code.trim() : '';
     const link = await Url.findOne({ code });
@@ -812,7 +891,7 @@ app.patch('/api/urls/:code/toggle-status', async (req, res, next) => {
       return res.status(404).json({ error: 'Short URL not found' });
     }
 
-    if (link.userId && (!req.user || req.user.id !== link.userId)) {
+    if (req.user.role !== 'admin' && (!link.userId || link.userId.toString() !== req.user.id)) {
       return res.status(403).json({ error: 'You do not have permission to modify this link.' });
     }
 
@@ -828,8 +907,8 @@ app.patch('/api/urls/:code/toggle-status', async (req, res, next) => {
   }
 });
 
-// DELETE /api/urls/:code -> Delete an individual link
-app.delete('/api/urls/:code', async (req, res, next) => {
+// DELETE /api/urls/:code -> Delete an individual link (owner or admin)
+app.delete('/api/urls/:code', requireAuth, async (req, res, next) => {
   try {
     const code = req.params.code ? req.params.code.trim() : '';
     const link = await Url.findOne({ code });
@@ -838,7 +917,7 @@ app.delete('/api/urls/:code', async (req, res, next) => {
       return res.status(404).json({ error: 'Short URL not found' });
     }
 
-    if (link.userId && (!req.user || req.user.id !== link.userId)) {
+    if (req.user.role !== 'admin' && (!link.userId || link.userId.toString() !== req.user.id)) {
       return res.status(403).json({ error: 'You do not have permission to delete this link.' });
     }
 
@@ -851,8 +930,8 @@ app.delete('/api/urls/:code', async (req, res, next) => {
   }
 });
 
-// POST /api/urls/bulk-delete -> Delete multiple selected links
-app.post('/api/urls/bulk-delete', async (req, res, next) => {
+// POST /api/urls/bulk-delete -> Delete multiple selected links (owner or admin)
+app.post('/api/urls/bulk-delete', requireAuth, async (req, res, next) => {
   try {
     const codes = Array.isArray(req.body.codes) ? req.body.codes : [];
     if (codes.length === 0) {
@@ -863,12 +942,9 @@ app.post('/api/urls/bulk-delete', async (req, res, next) => {
       .select('_id code userId')
       .lean();
 
-    // Enforce strict ownership: logged-in users only delete their own links; anonymous users only delete anonymous links
     const deletable = matching.filter((u) => {
-      if (req.user) {
-        return u.userId === req.user.id;
-      }
-      return !u.userId;
+      if (req.user.role === 'admin') return true;
+      return u.userId && u.userId.toString() === req.user.id;
     });
     const deletedCodes = deletable.map((u) => u.code);
     const deletedIds = deletable.map((u) => u._id);
@@ -918,10 +994,10 @@ app.get('/api/urls/:code/qr', async (req, res, next) => {
   }
 });
 
-// GET /api/analytics -> Comprehensive click analytics dashboard data
-app.get('/api/analytics', async (req, res, next) => {
+// GET /api/analytics -> Comprehensive click analytics dashboard data (authenticated user's own links)
+app.get('/api/analytics', requireAuth, async (req, res, next) => {
   try {
-    const userFilter = req.user ? { userId: req.user.id } : { userId: null };
+    const userFilter = { userId: req.user.id };
     const relevantUrls = await Url.find(userFilter)
       .select('_id code clicks isActive expiryDate maxClicks isOneTime isUsed')
       .lean();
@@ -988,6 +1064,266 @@ app.get('/api/analytics', async (req, res, next) => {
       browsers,
       locationNote: 'Geographic location tracking is unavailable for local / private network requests.'
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ==========================================
+// ADMIN DASHBOARD API ROUTES (Protected: requireAuth + requireAdmin)
+// ==========================================
+
+// GET /api/admin/analytics -> Platform-wide statistics & analytics
+app.get('/api/admin/analytics', requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const [totalUsers, totalCustomers, totalAdmins, allUrls] = await Promise.all([
+      User.countDocuments({}),
+      User.countDocuments({ role: { $ne: 'admin' } }),
+      User.countDocuments({ role: 'admin' }),
+      Url.find({})
+        .select('_id code clicks isActive expiryDate maxClicks isOneTime isUsed')
+        .lean()
+    ]);
+
+    const totalLinks = allUrls.length;
+    const totalClicks = allUrls.reduce((sum, u) => sum + (u.clicks || 0), 0);
+
+    const now = new Date();
+    let activeLinksCount = 0;
+    let expiredLinksCount = 0;
+    let disabledLinksCount = 0;
+
+    allUrls.forEach((u) => {
+      if (!u.isActive) disabledLinksCount++;
+      else if (u.expiryDate && new Date(u.expiryDate) < now) expiredLinksCount++;
+      else if (u.maxClicks && u.clicks >= u.maxClicks) expiredLinksCount++;
+      else if (u.isOneTime && u.isUsed) expiredLinksCount++;
+      else activeLinksCount++;
+    });
+
+    const clicksByDateMap = {};
+    const sevenDaysAgo = new Date();
+    sevenDaysAgo.setUTCHours(0, 0, 0, 0);
+    sevenDaysAgo.setUTCDate(sevenDaysAgo.getUTCDate() - 6);
+
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      clicksByDateMap[d.toISOString().split('T')[0]] = 0;
+    }
+
+    const urlIds = allUrls.map((u) => u._id);
+    const urlCodes = allUrls.map((u) => u.code);
+    const agg = await Click.getAnalyticsForUrls(urlIds, urlCodes, sevenDaysAgo);
+
+    agg.clicksByDate.forEach((entry) => {
+      if (clicksByDateMap[entry._id] !== undefined) {
+        clicksByDateMap[entry._id] = entry.count;
+      }
+    });
+
+    const devices = { Desktop: 0, Mobile: 0, Tablet: 0 };
+    agg.devices.forEach((entry) => {
+      devices[entry._id] = entry.count;
+    });
+
+    const browsers = {};
+    agg.browsers.forEach((entry) => {
+      browsers[entry._id] = entry.count;
+    });
+
+    return res.status(200).json({
+      totalUsers,
+      totalCustomers,
+      totalAdmins,
+      totalLinks,
+      totalClicks,
+      activeLinksCount,
+      expiredLinksCount,
+      disabledLinksCount,
+      clicksByDate: Object.entries(clicksByDateMap).map(([date, count]) => ({ date, count })),
+      topReferrers: agg.topReferrers,
+      devices,
+      browsers
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/admin/users -> List all registered users with search, role filter & link stats
+app.get('/api/admin/users', requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const searchQuery = req.query.search ? String(req.query.search).trim() : '';
+    const roleFilter = req.query.role ? String(req.query.role).trim() : 'all';
+
+    const query = {};
+    if (roleFilter === 'admin') {
+      query.role = 'admin';
+    } else if (roleFilter === 'customer') {
+      query.$or = [{ role: 'customer' }, { role: { $exists: false } }];
+    }
+    if (searchQuery) {
+      const escaped = searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(escaped, 'i');
+      query.$or = [{ username: regex }, { email: regex }];
+    }
+
+    const users = await User.find(query)
+      .select('-passwordHash -passwordSalt')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const urlStats = await Url.aggregate([
+      { $match: { userId: { $ne: null } } },
+      {
+        $group: {
+          _id: '$userId',
+          linkCount: { $sum: 1 },
+          totalClicks: { $sum: '$clicks' }
+        }
+      }
+    ]);
+
+    const statsMap = new Map();
+    urlStats.forEach((s) => {
+      statsMap.set(String(s._id), { linkCount: s.linkCount, totalClicks: s.totalClicks });
+    });
+
+    const enrichedUsers = users.map((u) => {
+      const st = statsMap.get(String(u._id)) || { linkCount: 0, totalClicks: 0 };
+      return {
+        id: String(u._id),
+        _id: String(u._id),
+        username: u.username,
+        email: u.email,
+        role: u.role || 'customer',
+        avatar: u.avatar || '',
+        hasGoogleAuth: Boolean(u.googleId),
+        createdAt: u.createdAt,
+        linkCount: st.linkCount,
+        totalClicks: st.totalClicks
+      };
+    });
+
+    return res.status(200).json({ users: enrichedUsers, total: enrichedUsers.length });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/admin/urls -> List all shortened URLs across all customers with ownership populated
+app.get('/api/admin/urls', requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const searchQuery = req.query.search ? String(req.query.search).trim() : '';
+    const statusQuery = req.query.status ? String(req.query.status).trim() : 'all';
+    const sortBy = req.query.sort ? String(req.query.sort).trim() : 'newest';
+
+    const conditions = [];
+
+    if (searchQuery) {
+      const escaped = searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(escaped, 'i');
+      conditions.push({ $or: [{ originalUrl: regex }, { code: regex }] });
+    }
+
+    const now = new Date();
+    if (statusQuery === 'active') {
+      conditions.push({
+        isActive: true,
+        $or: [{ expiryDate: null }, { expiryDate: { $gt: now } }],
+        $expr: {
+          $and: [
+            { $or: [{ $eq: ['$maxClicks', null] }, { $lt: ['$clicks', '$maxClicks'] }] },
+            { $or: [{ $eq: ['$isOneTime', false] }, { $eq: ['$isUsed', false] }] }
+          ]
+        }
+      });
+    } else if (statusQuery === 'disabled') {
+      conditions.push({ isActive: false });
+    } else if (statusQuery === 'expired') {
+      conditions.push({
+        $or: [
+          { expiryDate: { $lte: now } },
+          { $expr: { $and: [{ $ne: ['$maxClicks', null] }, { $gte: ['$clicks', '$maxClicks'] }] } },
+          { isOneTime: true, isUsed: true }
+        ]
+      });
+    }
+
+    const query = conditions.length === 0 ? {} : conditions.length === 1 ? conditions[0] : { $and: conditions };
+
+    let sortOptions = { createdAt: -1 };
+    if (sortBy === 'oldest') sortOptions = { createdAt: 1 };
+    else if (sortBy === 'most-clicks') sortOptions = { clicks: -1 };
+    else if (sortBy === 'alias-asc') sortOptions = { code: 1 };
+
+    const rawUrls = await Url.find(query)
+      .select('-passwordHash -passwordSalt')
+      .sort(sortOptions)
+      .lean();
+
+    // Safely resolve user ownership (handles legacy non-ObjectId userId values gracefully)
+    const validUserIds = [
+      ...new Set(
+        rawUrls
+          .map((u) => (u.userId ? String(u.userId) : null))
+          .filter((id) => id && /^[0-9a-fA-F]{24}$/.test(id))
+      )
+    ];
+
+    const owners = validUserIds.length > 0
+      ? await User.find({ _id: { $in: validUserIds } })
+          .select('username email role')
+          .lean()
+      : [];
+
+    const ownerMap = new Map(owners.map((o) => [String(o._id), o]));
+
+    const urls = rawUrls.map((u) => {
+      const uid = u.userId ? String(u.userId) : null;
+      return {
+        ...u,
+        userId: uid && ownerMap.has(uid) ? ownerMap.get(uid) : null
+      };
+    });
+
+    return res.status(200).json({ urls, total: urls.length });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PATCH /api/admin/urls/:code/toggle-status -> Admin disable or reactivate any link
+app.patch('/api/admin/urls/:code/toggle-status', requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const code = req.params.code ? req.params.code.trim() : '';
+    const link = await Url.findOne({ code });
+    if (!link) {
+      return res.status(404).json({ error: 'Short URL not found.' });
+    }
+    link.isActive = !link.isActive;
+    await link.save();
+    return res.status(200).json({
+      message: `Link ${link.isActive ? 'reactivated' : 'disabled'} by admin.`,
+      isActive: link.isActive
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/admin/urls/:code -> Admin delete any link
+app.delete('/api/admin/urls/:code', requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const code = req.params.code ? req.params.code.trim() : '';
+    const link = await Url.findOne({ code });
+    if (!link) {
+      return res.status(404).json({ error: 'Short URL not found.' });
+    }
+    await Url.deleteOne({ _id: link._id });
+    await Click.deleteMany({ $or: [{ url: link._id }, { code }] });
+    return res.status(200).json({ message: 'Link deleted by admin.', code });
   } catch (err) {
     next(err);
   }

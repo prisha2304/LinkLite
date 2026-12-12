@@ -42,7 +42,9 @@ export function useLinks() {
 
   const createShortUrl = async (payload) => {
     const created = await api.createUrl(payload);
-    await refreshData();
+    if (state.user) {
+      await refreshData();
+    }
     return created;
   };
 

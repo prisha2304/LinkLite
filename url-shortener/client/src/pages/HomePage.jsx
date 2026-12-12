@@ -1,8 +1,27 @@
+import { Link, Navigate } from 'react-router-dom';
 import ShortenForm from '../components/ShortenForm';
-import AnalyticsDashboard from '../components/AnalyticsDashboard';
-import LinksTable from '../components/LinksTable';
+import { useLinks } from '../hooks/useLinks';
 
 export default function HomePage() {
+  const { user, authLoading } = useLinks();
+
+  if (authLoading) {
+    return (
+      <div className="card" style={{ maxWidth: '480px', margin: '3rem auto', textAlign: 'center' }}>
+        <p className="text-muted">Loading LinkLite...</p>
+      </div>
+    );
+  }
+
+  if (user) {
+    return (
+      <Navigate
+        to={user.role === 'admin' ? '/admin/dashboard' : '/dashboard'}
+        replace
+      />
+    );
+  }
+
   return (
     <div>
       <header className="hero-section">
@@ -13,8 +32,26 @@ export default function HomePage() {
       </header>
 
       <ShortenForm />
-      <AnalyticsDashboard />
-      <LinksTable showToolbar={true} />
+
+      <section className="card" style={{ textAlign: 'center', padding: '2rem 1.5rem' }}>
+        <h2 className="section-title" style={{ marginBottom: '0.5rem' }}>
+          Manage Your Links &amp; View Detailed Analytics
+        </h2>
+        <p className="sub-heading" style={{ marginBottom: '1.25rem' }}>
+          Sign in or create a free customer account to save your shortened URLs, track 7-day click trends, edit destinations, and generate QR codes anytime.
+        </p>
+        <div style={{ display: 'flex', justifyContent: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <Link to="/register" className="btn btn-primary">
+            Create Free Account
+          </Link>
+          <Link to="/login" className="btn btn-secondary">
+            Customer Sign In
+          </Link>
+          <Link to="/admin/login" className="btn btn-outline">
+            Admin Portal
+          </Link>
+        </div>
+      </section>
     </div>
   );
 }
